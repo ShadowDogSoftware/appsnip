@@ -23,6 +23,10 @@ To save pictures of the main screens, set `APPSNIP_RENDER_DEMO` to an existing e
 - **No analytics or internet connections.**
 - **Check interface changes** in light and dark mode, at the smallest window size, with the keyboard and with VoiceOver.
 
+## Specs
+
+The [specs](./openspec/specs/) describe what AppSnip does today, including what must happen when something goes wrong. If you change behavior, update the matching spec in the same pull request. They follow the [OpenSpec](https://github.com/Fission-AI/OpenSpec) format, but you don't need the tool to edit them.
+
 Contributions are licensed under [GPL-3.0](./LICENSE).
 
 ## Release
