@@ -72,6 +72,17 @@ struct RootView: View {
       RemovalSheet(model: model, plan: plan)
     }
     .alert(
+      "Allow \(model.agentRequest?.name ?? "an agent") to see your apps?",
+      isPresented: .constant(model.agentRequest != nil), presenting: model.agentRequest
+    ) { client in
+      Button("Allow") { model.answerAgent(client, allow: true) }
+      Button("Don’t Allow", role: .cancel) { model.answerAgent(client, allow: false) }
+    } message: { _ in
+      Text(
+        "It will see the names, sizes, warnings and any usage of apps you could delete. If it uses an online AI service, that service may see them too. It can suggest apps, but only you can delete them."
+      )
+    }
+    .alert(
       "AppSnip",
       isPresented: Binding(
         get: { model.error != nil }, set: { if !$0 { model.error = nil } }
@@ -142,7 +153,7 @@ struct RootView: View {
     .onChange(of: model.draftRevision) {
       if model.agentDraft {
         filters = AppFilters()
-        group = .remove
+        if model.source == .demo { group = .remove }
       }
     }
   }
@@ -227,7 +238,7 @@ struct RootView: View {
           }
           section("Settings")
           link(.privacy, "lock")
-          if model.source == .demo {
+          if model.source != .none {
             link(.agents, "point.3.connected.trianglepath.dotted")
           }
         }

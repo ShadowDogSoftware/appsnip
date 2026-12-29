@@ -4,7 +4,7 @@ context: |
   AppSnip is a Mac app that scans an iPhone over USB and deletes the apps its owner approves.
   openspec/specs describes current behavior, not plans. See docs/how-it-works.md for the design.
   The scanner is read-only. Only the remover can delete, one approved app at a time.
-  The simulation and agent drafts use made-up apps only.
+  The simulation uses made-up apps only. Agents can suggest apps, never approve or delete.
   Use only made-up data in specs, tests and examples.
 
 rules:

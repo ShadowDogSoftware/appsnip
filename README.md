@@ -22,6 +22,8 @@ You need a Mac with Apple silicon, macOS 14 or later, and an iPhone that already
 
 To look around without a phone, choose **Start demo**. It uses made-up apps.
 
+**Using an AI agent?** It can [suggest apps to delete](./docs/how-it-works.md#connect-an-ai-agent) if you allow it. Only you can approve and delete them.
+
 ## Before you delete anything
 
 - **Deleting an app erases its data on the iPhone.** AppSnip can't undo it. It doesn't cancel subscriptions or close accounts either.
@@ -34,7 +36,7 @@ AppSnip uses an iPhone interface that Apple doesn't document, so an iOS update c
 
 ## Privacy
 
-AppSnip makes no internet connections and collects nothing. Deletion history, kept apps and an optional link to Screen Time stay on your Mac. See [what it reads and stores](./docs/how-it-works.md#what-it-reads-and-stores).
+AppSnip makes no internet connections and collects nothing. If you connect an AI agent, it may send your app list to its own service. Deletion history, kept apps and an optional link to Screen Time stay on your Mac. See [what it reads and stores](./docs/how-it-works.md#what-it-reads-and-stores).
 
 ## Build it yourself
 

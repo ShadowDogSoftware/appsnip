@@ -20,6 +20,7 @@ To save pictures of the main screens, set `APPSNIP_RENDER_DEMO` to an existing e
 - **Don't run the remover by hand.** Tests use scripted replies.
 - **Keep the scanner read-only.** Deletion code belongs only in the remover.
 - **If in doubt, don't delete.** Missing or changed information must stop a deletion, and an unconfirmed result must never be shown as deleted. Add a test for any change to these checks.
+- **Agents only suggest.** Never give them a way to approve, authenticate or delete.
 - **No analytics or internet connections.**
 - **Check interface changes** in light and dark mode, at the smallest window size, with the keyboard and with VoiceOver.
 

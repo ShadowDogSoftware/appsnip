@@ -125,11 +125,10 @@ struct PrivacyView: View {
         Label("Agent access", systemImage: "point.3.connected.trianglepath.dotted").font(
           .title3.bold())
         Text(
-          "Demo only. The local helper can suggest a draft from fictional data. It can’t read your phone or authorize removal."
+          "Off by default. If you turn it on, an agent you allow can see your app list and suggest apps. It can’t delete anything."
         )
-        if model.source == .demo {
-          Button(model.agentEnabled ? "Manage access" : "Review access") { model.page = .agents }
-            .disabled(model.needsDemoRecheck)
+        if model.source != .none {
+          Button("Manage agent access") { model.page = .agents }
         }
         Divider()
         Label("History", systemImage: "clock.arrow.circlepath").font(.title3.bold())
@@ -148,43 +147,66 @@ struct PrivacyView: View {
 struct AgentView: View {
   @ObservedObject var model: AppModel
 
+  private var settings: String {
+    """
+    {
+      "mcpServers": {
+        "appsnip": {
+          "command": "\(model.agentPath)"
+        }
+      }
+    }
+    """
+  }
+
   var body: some View {
     ContentPage {
-      PageHeading(title: "Agent access", subtitle: "Optional · Local demo only")
+      PageHeading(
+        title: "Agent access", subtitle: "Let an AI agent suggest apps to delete. Off by default.")
       Card {
-        Label("AppSnip demo helper", systemImage: "point.3.connected.trianglepath.dotted")
-          .font(.title2.bold())
-        Text(
-          "Off by default. While enabled, local processes can request a synthetic summary, list anonymous demo references and prepare a draft via MCP. AppSnip doesn’t verify the requesting client."
-        )
-        Notice(
-          title: "Only you can select and approve",
-          message:
-            "The helper gets fictional data only. It can’t access real inventory, change permissions, select apps or run a cleanup."
-        )
         Toggle(
-          "Allow local demo drafts",
-          isOn: Binding(
-            get: { model.agentEnabled }, set: { model.setAgentEnabled($0) }
-          )
+          "Allow agents to connect",
+          isOn: Binding(get: { model.agentEnabled }, set: { model.setAgentEnabled($0) })
         )
-        .toggleStyle(.switch)
-        .disabled(model.source != .demo)
-        if model.agentEnabled && model.source == .demo {
-          Divider()
-          Text("MCP stdio command").font(.headline)
-          Text(
-            "Configure your client to launch this executable. Switch off access above to revoke it."
-          )
+        .toggleStyle(.switch).font(.headline)
+        .disabled(!model.agentEnabled && !model.canUseAgent)
+        Text(
+          model.source == .demo
+            ? "In the demo, agents see only made-up apps."
+            : "AppSnip asks you before each agent sees your apps. Access ends when you turn this off, scan again, disconnect or quit."
+        )
+        .foregroundStyle(.secondary)
+        Divider()
+        LabeledContent("Agents can see") {
+          Text("Names, sizes, warnings and any usage of apps you could delete")
+        }
+        LabeledContent("Agents can’t see") {
+          Text("Your iPhone’s name, app IDs, or protected apps")
+        }
+        LabeledContent("Agents can do") { Text("Suggest a list. Only you can approve and delete.") }
+        ForEach(model.allowedAgents) { client in
+          Label("\(client.name) is allowed", systemImage: "checkmark.circle")
+        }
+      }
+      Card {
+        Text("Connect your agent").font(.title3.bold())
+        Text("Add this to your agent’s MCP settings, then ask it which apps you could delete.")
           .foregroundStyle(.secondary)
-          Text(model.agentPath)
-            .font(.system(.body, design: .monospaced))
-            .textSelection(.enabled)
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary, in: .rect(cornerRadius: 8))
-          Button("Preview demo draft", systemImage: "sparkles", action: model.previewDraft)
-            .buttonStyle(.borderedProminent)
+        Text(settings)
+          .font(.system(.callout, design: .monospaced))
+          .textSelection(.enabled)
+          .padding(10)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(.quaternary, in: .rect(cornerRadius: 8))
+        HStack {
+          Button("Copy settings", systemImage: "doc.on.doc") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(settings, forType: .string)
+          }
+          if model.source == .demo {
+            Button("Show a sample suggestion", systemImage: "sparkles", action: model.previewDraft)
+              .disabled(!model.agentEnabled)
+          }
         }
       }
     }

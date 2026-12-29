@@ -109,7 +109,10 @@ final class AppModel: ObservableObject {
   private var demoApps = Demo.inventory.apps
   private var generation = UUID()
   private var didStart = false
-  private var agent: DemoBridge?
+  private var agent: AgentBridge?
+  @Published private(set) var agentRequest: AgentBridge.Client?
+  @Published private(set) var allowedAgents = [AgentBridge.Client]()
+  private var deniedAgents = Set<String>()
   private let readUSB: @Sendable (Data) throws -> Inventory
   private var usbKey = SymmetricKey(size: .bits256)
   private let reader: any UsageReading
@@ -721,6 +724,8 @@ final class AppModel: ObservableObject {
         apps.removeAll { $0.id == app.id }
         scan?.apps.removeAll { $0.id == app.id }
         storageReviewIDs.remove(app.id)
+        draftIDs.remove(app.id)
+        if draftIDs.isEmpty { agentDraft = false }
         changes = nil
         if let tag = report?.inventoryTag, tag.count == 32 {
           scan?.inventoryTag = tag
@@ -1057,34 +1062,73 @@ final class AppModel: ObservableObject {
     journal.recordRecheck(result, for: receiptID)
   }
 
+  // MARK: Agent
+
+  var canUseAgent: Bool { canEditDemo || canEditUSBReview }
+
+  // Only apps the owner could delete anyway.
+  var agentCandidates: [PhoneApp] {
+    source == .demo
+      ? apps.filter(\.canSelect)
+      : source == .usb ? apps.filter { DeletionRules.restriction(for: $0) == nil } : []
+  }
+
   func setAgentEnabled(_ value: Bool) {
     agent?.stop()
     agent = nil
     agentEnabled = false
+    agentRequest = nil
+    allowedAgents.removeAll()
+    deniedAgents.removeAll()
     invalidateDrafts()
-    guard value, canEditDemo else { return }
+    guard value, canUseAgent else { return }
     do {
-      agent = try DemoBridge(model: self)
+      agent = try AgentBridge(model: self)
       agentEnabled = true
     } catch {
-      self.error =
-        "Could not start the demo agent connection. Close other AppSnip sessions and try again."
+      self.error = "Agent Access couldn’t start. Close other copies of AppSnip and try again."
     }
   }
 
-  func previewDraft() {
-    previewDraft(apps.filter(\.canSelect))
+  enum AgentPermission { case allowed, denied, waiting }
+
+  func agentPermission(for client: AgentBridge.Client) -> AgentPermission {
+    if allowedAgents.contains(where: { $0.id == client.id }) { return .allowed }
+    if deniedAgents.contains(client.id) { return .denied }
+    if agentRequest == nil { agentRequest = client }
+    return .waiting
   }
 
-  func previewDraft(_ items: [PhoneApp]) {
-    guard canEditDemo, agentEnabled, selected.isEmpty, !items.isEmpty,
-      items.allSatisfy({ $0.canSelect && apps.contains($0) })
-    else { return }
+  func answerAgent(_ client: AgentBridge.Client, allow: Bool) {
+    guard agentEnabled, agentRequest == client else { return }
+    agentRequest = nil
+    if allow { allowedAgents.append(client) } else { deniedAgents.insert(client.id) }
+  }
+
+  func previewDraft() {
+    if source == .demo { suggest(agentCandidates) }
+  }
+
+  // Shows a list to the owner. It never adds, approves or deletes anything itself.
+  @discardableResult
+  func suggest(_ items: [PhoneApp]) -> Bool {
+    let candidates = agentCandidates
+    guard canUseAgent, agentEnabled, selected.isEmpty, removalPlan == nil, !items.isEmpty,
+      items.allSatisfy(candidates.contains)
+    else { return false }
     startDraftWindow()
     draftIDs = Set(items.map(\.id))
     draftRevision = UUID()
     agentDraft = true
-    page = .suggestions
+    page = source == .demo ? .suggestions : .apps
+    return true
+  }
+
+  func reviewDraft() {
+    guard source == .usb, agentDraft, canEditUSBReview else { return }
+    storageReviewIDs.formUnion(agentCandidates.map(\.id).filter(draftIDs.contains))
+    dismissDraft()
+    page = .review
   }
 
   func dismissDraft() {

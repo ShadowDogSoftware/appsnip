@@ -94,8 +94,14 @@ struct InventoryView: View {
     return records.filter { app in
       if model.page == .suggestions && app.decision != group { return false }
       if model.page == .protected && !app.isBlocked { return false }
+      if suggesting && !model.draftIDs.contains(app.id) { return false }
       return filters.matches(app)
     }.sorted(by: filters.ordered)
+  }
+
+  // An agent's suggestions for a real iPhone replace the full list until they're dealt with.
+  private var suggesting: Bool {
+    model.source == .usb && model.agentDraft && model.page == .apps
   }
 
   private var records: [PhoneApp] {
@@ -254,6 +260,19 @@ struct InventoryView: View {
         subtitle: model.source == .usb
           ? "AppSnip never deletes an app without your confirmation, and never deletes apps with a Protected badge."
           : "Protection takes priority over storage or activity. These apps can’t be selected.")
+    } else if suggesting {
+      let items = model.apps.filter { model.draftIDs.contains($0.id) }
+      HStack(alignment: .firstTextBaseline) {
+        PageHeading(
+          title: "Suggested by an agent",
+          subtitle:
+            "\(items.count) apps · \(storageLabel(items.sum(\.totalBytes))). Suggestions can be wrong, so check each one."
+        )
+        Spacer()
+        Button("Dismiss") { model.dismissDraft() }
+        Button("Add all to review") { model.reviewDraft() }
+          .buttonStyle(.borderedProminent).disabled(!model.canEditUSBReview)
+      }
     } else if model.source == .usb && filters.policy == .deletable {
       PageHeading(
         title: "Apps you can delete",

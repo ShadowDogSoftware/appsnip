@@ -8,7 +8,7 @@ AppSnip is a SwiftUI app with small helper programs inside it. The app starts it
 | [USB scanner](../src/bin/appsnip-usb.rs) | Reads the app list, sizes and icons. It contains no deletion code |
 | [Remover](../src/bin/appsnip-remove.rs) | Deletes one approved app, then checks the result |
 | [Activity reader](../src/bin/appsnip-activity.rs) | Summarizes synced Screen Time records for optional usage insights |
-| [Agent helper](../native/Sources/AppSnipAgent/main.swift) | Lets an AI agent try the demo. It can't reach a real iPhone |
+| [Agent helper](../native/Sources/AppSnipAgent/main.swift) | Lets an AI agent you allow see your app list and suggest apps. It can't delete |
 
 The scanner and the remover share the [code that verifies the phone](../src/usb.rs). They use the open-source [`idevice`](https://github.com/jkcoxson/idevice) library and the trust your Mac already has. They never pair a phone.
 
@@ -50,7 +50,7 @@ An app with no recorded activity may still have been used. The sync can be incom
 
 ## What it reads and stores
 
-AppSnip has no analytics and makes no internet connections.
+AppSnip has no analytics and makes no internet connections. If you [connect an AI agent](#connect-an-ai-agent), what you share with it is up to that agent.
 
 | Data | Where it lives |
 |---|---|
@@ -81,20 +81,24 @@ An error doesn't mean your iPhone stopped trusting your Mac. Don't reset trust u
 | USB-22 | The final check failed, so the scan was discarded |
 | USB-23 | The Mac couldn't read its pairing record. Check Finder for a Trust prompt |
 
-## Try the demo with an AI agent
+## Connect an AI agent
 
-The demo includes a small [MCP](https://modelcontextprotocol.io) server. It works only with the made-up apps and can suggest a list, never approve or delete.
+An AI agent can look at your apps and suggest what to delete. This is off by default and works with any agent that supports [MCP](https://modelcontextprotocol.io).
 
-Start the demo, open **Agent Access** and turn on **Allow local demo drafts**. Then add the helper path shown there to your MCP client:
+1. Scan your iPhone or start the demo, then open **Agent Access** and turn on **Allow agents to connect**.
+2. Choose **Copy settings** and add them to your agent's MCP settings.
+3. Ask your agent something like "Which iPhone apps could I delete to free up space?"
+4. When AppSnip asks, choose **Allow**, then tell the agent to try again.
+5. Check its suggestions in AppSnip and add the ones you agree with to **Storage Review**.
 
-```json
-{
-  "mcpServers": {
-    "appsnip-demo": {
-      "command": "/Applications/AppSnip.app/Contents/Helpers/AppSnipAgent"
-    }
-  }
-}
-```
+| Tool | What it does |
+|---|---|
+| `get_summary` | Counts your apps and their total size |
+| `list_apps` | Lists the apps you could delete, with sizes, warnings and any usage |
+| `suggest_apps` | Shows you a suggested list in AppSnip |
 
-While it's on, any program on your Mac can ask for the demo data, so turn it off when you finish.
+**What an agent sees:** names, sizes, warnings and any usage of the apps you could delete. If the agent uses an online AI service, that service may see them too. AppSnip never shares your iPhone's name, app IDs or protected apps.
+
+**What it can't do:** approve or delete. There's no tool for that, and every deletion still needs your confirmation and Mac authentication.
+
+You allow one running agent at a time. Permission ends when you turn access off, scan again, disconnect or quit. The name in the prompt comes from the agent itself, so choose **Allow** only if you just asked your agent for something.
