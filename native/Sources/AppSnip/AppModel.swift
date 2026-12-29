@@ -126,6 +126,7 @@ final class AppModel: ObservableObject {
   private var keepRules = KeepRules()
   var canSaveKeeps: Bool { keepStore != nil && !keepsUnavailable && scan?.keepTag?.count == 32 }
   var deviceDetail: String { scan?.phone?.detail ?? "" }
+  var phoneModel: String? { scan?.phone?.modelLabel }
   private var usageTask: Task<Void, Never>?
   private var access = [URL]()
   private let removalStore: (any RemovalStore)?

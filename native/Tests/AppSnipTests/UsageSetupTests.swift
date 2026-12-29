@@ -272,6 +272,18 @@ final class UsageSetupTests: XCTestCase {
     XCTAssertEqual(model.apps.first { $0.id == "example.a" }?.activeDays, 1)
   }
 
+  func testUnnamedDevicesShowTheModelAndTheLikelyMatch() {
+    let mine = UsagePeer(id: "a", link: "a", model: .matches, build: .matches)
+    let other = UsagePeer(id: "b", link: "")
+    XCTAssertEqual(mine.title(model: "iPhone 16 Pro"), "iPhone 16 Pro")
+    XCTAssertEqual(other.title(model: "iPhone 16 Pro"), "Unknown device")
+    XCTAssertEqual(UsagePeer.likely([mine, other]), mine)
+    let twin = UsagePeer(id: "c", link: "c", name: "Twin", model: .matches, build: .matches)
+    XCTAssertEqual(twin.title(model: "iPhone 16 Pro"), "Twin")
+    XCTAssertNil(UsagePeer.likely([mine, twin]), "Two equal matches mean AppSnip can’t tell.")
+    XCTAssertNil(UsagePeer.likely([other]))
+  }
+
   func testUnreadableModelListStillOffersDevices() throws {
     let root = try fixture()
     defer { try? FileManager.default.removeItem(at: root) }

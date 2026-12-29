@@ -71,6 +71,8 @@ struct UsageSetupView: View {
     .frame(maxHeight: 520)
   }
 
+  private var phoneModel: String { model.phoneModel ?? "iPhone" }
+
   private var instructions: some View {
     VStack(alignment: .leading, spacing: 12) {
       switch model.usageStep {
@@ -107,22 +109,36 @@ struct UsageSetupView: View {
         ProgressView("Matching this scan with synced device information…")
       case .choose(let peers):
         Text("Which one is \(model.deviceName)?").font(.title2.bold())
-        Text("This Mac’s Screen Time has activity from more than one device that could be it.")
+        Text(
+          peers.contains { $0.name == nil }
+            ? "This Mac has activity from more than one device that could be it. Screen Time didn’t share all of their names."
+            : "This Mac has activity from more than one device that could be it.")
+        let likely = UsagePeer.likely(peers)
         ForEach(peers) { peer in
+          let title = peer.title(model: phoneModel)
           Card(inset: 14) {
             HStack(spacing: 14) {
               VStack(alignment: .leading, spacing: 4) {
-                Text(peer.label).font(.headline)
+                HStack(spacing: 8) {
+                  Text(title).font(.headline)
+                  if peer == likely {
+                    StatusPill(
+                      title: "Likely \(model.deviceName)", symbol: "checkmark.circle", color: .green
+                    )
+                  }
+                }
                 Text(peer.summary).font(.callout).foregroundStyle(.secondary)
               }
               Spacer()
               Button("Choose") { model.chooseUsage(peer) }
-                .accessibilityLabel("Choose \(peer.label), \(peer.summary)")
+                .accessibilityLabel("Choose \(title), \(peer.summary)")
             }
           }
         }
-        Text("Not sure? The phone you use every day should have synced most recently.")
-          .font(.callout).foregroundStyle(.secondary)
+        if likely == nil {
+          Text("Not sure? The phone you use every day should have synced most recently.")
+            .font(.callout).foregroundStyle(.secondary)
+        }
       case .confirm(let peer):
         Text("Is this the same iPhone?").font(.title2.bold())
         Text("Compare this scan with Mac Screen Time. A model match isn’t unique.")
@@ -135,7 +151,7 @@ struct UsageSetupView: View {
             }
           }
           VStack(alignment: .leading, spacing: 5) {
-            LabeledContent("Name in Screen Time", value: peer.label)
+            LabeledContent("Name in Screen Time", value: peer.name ?? "Not shared")
             LabeledContent("Model", value: peer.model.label)
             LabeledContent(
               "iOS version",
@@ -209,7 +225,18 @@ struct UsageSetupView: View {
 }
 
 extension UsagePeer {
-  var label: String { name ?? "Unnamed device" }
+  // Screen Time often leaves out the name. The model is the next best thing.
+  func title(model phoneModel: String) -> String {
+    name ?? (model == .matches ? phoneModel : "Unknown device")
+  }
+
+  // The only device with the same model and the same name or iOS version, if there is one.
+  static func likely(_ peers: [UsagePeer]) -> UsagePeer? {
+    let matches = peers.filter {
+      $0.model == .matches && ($0.nameMatch == .matches || $0.build == .matches)
+    }
+    return matches.count == 1 ? matches[0] : nil
+  }
 
   var summary: String {
     var parts = [String]()

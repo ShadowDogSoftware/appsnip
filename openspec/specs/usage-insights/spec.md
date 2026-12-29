@@ -34,6 +34,7 @@ The reader MUST offer only synced devices that could be the scanned iPhone, and 
 #### Scenario: Several possible devices
 - **WHEN** more than one device could be this iPhone
 - **THEN** those with synced activity are listed, best match first, with their name and last sync date
+- **AND** a missing name is replaced by the model if known, and a single clear match is marked as likely
 - **AND** nothing is read until the owner chooses and confirms one
 
 #### Scenario: No possible device

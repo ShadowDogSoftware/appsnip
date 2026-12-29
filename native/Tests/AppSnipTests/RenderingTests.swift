@@ -122,8 +122,8 @@ final class RenderingTests: XCTestCase {
       readUSB: { _ in try storageReviewFixture() },
       reader: MockUsage(peers: [
         UsagePeer(
-          id: "a", link: "a", name: "My iPhone", model: .matches, nameMatch: .matches,
-          build: .differs, lastSynced: Date(timeIntervalSince1970: 1_798_500_000)),
+          id: "a", link: "a", name: nil, model: .matches, build: .matches,
+          lastSynced: Date(timeIntervalSince1970: 1_798_500_000)),
         UsagePeer(
           id: "b", link: "", name: nil, lastSynced: Date(timeIntervalSince1970: 1_760_000_000)),
       ]))
