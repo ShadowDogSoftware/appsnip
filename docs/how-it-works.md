@@ -1,0 +1,100 @@
+# How AppSnip works
+
+AppSnip is a SwiftUI app with small helper programs inside it. The app starts its scanner, remover and activity reader only when it needs them and talks to each through a private pipe.
+
+| Part | What it does |
+|---|---|
+| [AppSnip](../native/Sources/AppSnip/) | Interface, choices, confirmation and history |
+| [USB scanner](../src/bin/appsnip-usb.rs) | Reads the app list, sizes and icons. It contains no deletion code |
+| [Remover](../src/bin/appsnip-remove.rs) | Deletes one approved app, then checks the result |
+| [Activity reader](../src/bin/appsnip-activity.rs) | Summarizes synced Screen Time records for optional usage insights |
+| [Agent helper](../native/Sources/AppSnipAgent/main.swift) | Lets an AI agent try the demo. It can't reach a real iPhone |
+
+The scanner and the remover share the [code that verifies the phone](../src/usb.rs). They use the open-source [`idevice`](https://github.com/jkcoxson/idevice) library and the trust your Mac already has. They never pair a phone.
+
+## Scanning
+
+The scanner needs exactly one connected iPhone. It checks the phone's identity before and after reading, and discards an incomplete or inconsistent list instead of reporting missing apps.
+
+AppSnip warns about apps whose name or ID suggests money, sign-in, health, messages, work, VPN or mail. These are keyword guesses. The labels mean:
+
+| Label | Can it be deleted? |
+|---|---|
+| **Sensitive** or **Check access** | Yes, after one extra confirmation |
+| **Protected** | No. You kept it, or iOS reports it as managed, restricted or not fully installed |
+| Listed under **System & Other** | No. It's built in, or iOS didn't identify it as a user app |
+
+An app must also have a name, version, build and size to be deleted.
+
+## Deleting
+
+1. You confirm the exact list once and authenticate on the Mac. The approval works once, for that list, iPhone and scan, and lasts 30 minutes.
+2. AppSnip deletes one app at a time. Before each request, the remover checks that it's the same iPhone and that no app has changed since the last check.
+3. AppSnip saves a record on the Mac, then sends a single request. It never repeats one.
+4. The remover reads the app list again. AppSnip reports an app as deleted only if iOS completed the request, the app is gone and every other app is unchanged.
+
+| Result | Meaning | What happens next |
+|---|---|---|
+| Deleted | A fresh scan confirms it | Continues with the next app |
+| Not deleted · iOS declined | The app is still installed | Continues if nothing else changed |
+| Not deleted · nothing was sent | A check failed first | Stops |
+| Result unknown | The request was sent but couldn't be confirmed | Stops. Scan again to see what's installed |
+
+If AppSnip stops early, the remaining apps stay in your list, but deleting them needs a new confirmation.
+
+## Usage insights
+
+Usage insights are optional. If your iPhone shares Screen Time across devices, your Mac may already hold a synced copy. After you confirm which iPhone it belongs to, AppSnip counts the days each app was opened in the last 30 days. macOS may ask you to allow access to one folder. AppSnip never needs Full Disk Access.
+
+An app with no recorded activity may still have been used. The sync can be incomplete.
+
+## What it reads and stores
+
+AppSnip has no analytics and makes no internet connections.
+
+| Data | Where it lives |
+|---|---|
+| App list, sizes, icons and usage summary | In memory until you disconnect or quit |
+| Deletion history, including app names and the iPhone's name | `~/Library/Application Support/com.shadowdog.appsnip/removals.json`. Clear it in **History** |
+| Apps you always keep | Keychain, as keyed fingerprints rather than names |
+| Remembered iPhone for usage insights | Keychain, only if you turn it on. Remove it in **Privacy** |
+
+## Known limits
+
+- **Undocumented interfaces.** Reading and deleting apps this way works today, but Apple doesn't document or guarantee it. The same is true of the synced Screen Time data.
+- **Freed space can lag.** iOS may take a while to report it. App sizes are what iOS measures, not a promise of space you'll get back.
+- **Management isn't always visible.** iOS doesn't tell AppSnip about every managed app.
+- **No Mac App Store version.** Store apps must run in Apple's App Sandbox, which blocks the service used to reach a wired iPhone.
+
+## Connection errors
+
+An error doesn't mean your iPhone stopped trusting your Mac. Don't reset trust unless Finder asks you to.
+
+| Code | Meaning |
+|---|---|
+| USB-12 | The iPhone didn't accept this Mac's pairing. Unlock it and check Finder |
+| USB-16 | macOS blocked access to the USB service |
+| USB-17, USB-18 | The Mac's USB service didn't respond or didn't list any devices |
+| USB-19 | The connection to the iPhone failed. Reconnect it and try again |
+| USB-20 | The app list was incomplete. Keep the iPhone unlocked and try again |
+| USB-21 | The iPhone is locked |
+| USB-22 | The final check failed, so the scan was discarded |
+| USB-23 | The Mac couldn't read its pairing record. Check Finder for a Trust prompt |
+
+## Try the demo with an AI agent
+
+The demo includes a small [MCP](https://modelcontextprotocol.io) server. It works only with the made-up apps and can suggest a list, never approve or delete.
+
+Start the demo, open **Agent Access** and turn on **Allow local demo drafts**. Then add the helper path shown there to your MCP client:
+
+```json
+{
+  "mcpServers": {
+    "appsnip-demo": {
+      "command": "/Applications/AppSnip.app/Contents/Helpers/AppSnipAgent"
+    }
+  }
+}
+```
+
+While it's on, any program on your Mac can ask for the demo data, so turn it off when you finish.

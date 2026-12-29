@@ -1,0 +1,6 @@
+/target/
+/dist/
+/native/.build/
+/native/.swiftpm/
+xcuserdata/
+.DS_Store

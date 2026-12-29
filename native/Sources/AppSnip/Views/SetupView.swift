@@ -1,0 +1,192 @@
+import SwiftUI
+
+struct SetupView: View {
+  @ObservedObject var model: AppModel
+  @State private var showHelp = false
+
+  var body: some View {
+    ContentPage {
+      VStack(spacing: 19) {
+        ZStack {
+          Circle().stroke(.blue.opacity(0.14), lineWidth: 2).frame(width: 180)
+          Circle().fill(.blue.opacity(0.1)).frame(width: 150)
+          PhoneArt(width: 74).rotationEffect(.degrees(-9))
+          SymbolTile(symbol: "cable.connector", side: 46).offset(x: 45, y: 45)
+        }
+        VStack(spacing: 7) {
+          Text("Connect your iPhone").font(.largeTitle.bold())
+          Text(
+            "Connect one paired iPhone by USB and unlock it. AppSnip reads the inventory without removing anything."
+          )
+          .multilineTextAlignment(.center).foregroundStyle(.secondary)
+        }
+        Button("Analyze connected iPhone", systemImage: "iphone", action: model.scanUSB)
+          .buttonStyle(.borderedProminent)
+          .controlSize(.large)
+        DisclosureGroup("Having trouble connecting?", isExpanded: $showHelp) {
+          Text(
+            "Already trusted this Mac? Just reconnect and unlock your iPhone. No reset is needed. Check Finder → Locations and use a cable that supports data, not just charging. Only confirm Trust if Apple asks and you recognize this Mac. Enter any passcode on the phone, never in AppSnip."
+          )
+          .foregroundStyle(.secondary)
+          .padding(.top, 6)
+        }
+        Card {
+          Label("Optional usage insights", systemImage: "chart.bar.fill").font(.headline)
+          Text(
+            model.hasSavedUsage
+              ? "When you scan your remembered iPhone, AppSnip checks its Screen Time connection automatically. Manage this in Privacy."
+              : "After the scan, AppSnip can guide you through connecting Screen Time. No extra setup is needed to review storage."
+          )
+          .foregroundStyle(.secondary)
+          Divider()
+          HStack(spacing: 13) {
+            SymbolTile(symbol: "play.fill", color: .indigo)
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Try the guided demo").font(.headline)
+              Text("Explore a fictional iPhone and simulate a cleanup. No connection needed.")
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Start demo", action: model.loadDemo)
+          }
+        }
+      }
+      .frame(maxWidth: 525)
+      .frame(maxWidth: .infinity)
+    }
+  }
+
+}
+
+struct PrivacyView: View {
+  @ObservedObject var model: AppModel
+  @Binding var confirmDisconnect: Bool
+
+  var body: some View {
+    ContentPage {
+      PageHeading(
+        title: "Privacy & connections", subtitle: "Start with storage. Usage evidence is optional.")
+      Card {
+        Label("Inventory · \(model.source.label)", systemImage: "iphone").font(.title3.bold())
+        if model.source != .none {
+          Text(model.deviceName).font(.headline)
+          if !model.deviceDetail.isEmpty { Text(model.deviceDetail) }
+          if let date = model.lastScan {
+            Text("Last loaded \(date.formatted(date: .abbreviated, time: .shortened))")
+              .foregroundStyle(.secondary)
+          }
+          HStack {
+            if model.source == .usb { Button("Switch iPhone…", action: model.refresh) }
+            Button("Disconnect") { confirmDisconnect = true }
+          }
+        } else {
+          Text(
+            "Connect a paired iPhone or try the guided demo. No connection starts automatically."
+          )
+        }
+        Divider()
+        Label("Usage insights", systemImage: "chart.bar").font(.title3.bold())
+        if let activity = model.activity {
+          Text(
+            "\(activity.observedApps) apps with observed activity · \(activity.indexedDays) of \(activity.windowDays) days indexed"
+          )
+          .fixedSize(horizontal: false, vertical: true)
+        }
+        switch model.source {
+        case .none:
+          Text(
+            model.hasSavedUsage
+              ? "Your remembered iPhone reconnects to usage insights only when you scan it."
+              : "Analyze your wired iPhone first. Then set up usage insights here or from Overview."
+          )
+          .fixedSize(horizontal: false, vertical: true)
+          Button("Go to setup") { model.page = .connect }
+        case .usb:
+          UsageActions(model: model)
+        case .demo:
+          Text(
+            "These are fictional usage insights. No Screen Time information is read in the demo.")
+        }
+        if model.hasSavedUsage && !(model.rememberedPhone && model.usageChecked != nil) {
+          Button("Forget remembered iPhone", action: model.forgetUsage)
+        }
+        DisclosureGroup("About Mac permissions") {
+          Text(
+            "USB scans don’t need Screen Time. Disconnect clears the results, not your Mac permissions.\n\nReview folder access in System Settings → Privacy & Security → Files & Folders."
+          )
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.top, 6)
+        }
+      }
+      .lineLimit(nil)
+      .fixedSize(horizontal: false, vertical: true)
+      Card {
+        Label("Agent access", systemImage: "point.3.connected.trianglepath.dotted").font(
+          .title3.bold())
+        Text(
+          "Demo only. The local helper can suggest a draft from fictional data. It can’t read your phone or authorize removal."
+        )
+        if model.source == .demo {
+          Button(model.agentEnabled ? "Manage access" : "Review access") { model.page = .agents }
+            .disabled(model.needsDemoRecheck)
+        }
+        Divider()
+        Label("History", systemImage: "clock.arrow.circlepath").font(.title3.bold())
+        Text(
+          model.source == .demo
+            ? "These are simulated cleanups. No real phone changed."
+            : "Deletion results are saved only on this Mac. You can clear them in History."
+        )
+        .foregroundStyle(.secondary)
+        Button("View history") { model.page = .history }
+      }
+    }
+  }
+}
+
+struct AgentView: View {
+  @ObservedObject var model: AppModel
+
+  var body: some View {
+    ContentPage {
+      PageHeading(title: "Agent access", subtitle: "Optional · Local demo only")
+      Card {
+        Label("AppSnip demo helper", systemImage: "point.3.connected.trianglepath.dotted")
+          .font(.title2.bold())
+        Text(
+          "Off by default. While enabled, local processes can request a synthetic summary, list anonymous demo references and prepare a draft via MCP. AppSnip doesn’t verify the requesting client."
+        )
+        Notice(
+          title: "Only you can select and approve",
+          message:
+            "The helper gets fictional data only. It can’t access real inventory, change permissions, select apps or run a cleanup."
+        )
+        Toggle(
+          "Allow local demo drafts",
+          isOn: Binding(
+            get: { model.agentEnabled }, set: { model.setAgentEnabled($0) }
+          )
+        )
+        .toggleStyle(.switch)
+        .disabled(model.source != .demo)
+        if model.agentEnabled && model.source == .demo {
+          Divider()
+          Text("MCP stdio command").font(.headline)
+          Text(
+            "Configure your client to launch this executable. Switch off access above to revoke it."
+          )
+          .foregroundStyle(.secondary)
+          Text(model.agentPath)
+            .font(.system(.body, design: .monospaced))
+            .textSelection(.enabled)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary, in: .rect(cornerRadius: 8))
+          Button("Preview demo draft", systemImage: "sparkles", action: model.previewDraft)
+            .buttonStyle(.borderedProminent)
+        }
+      }
+    }
+  }
+}

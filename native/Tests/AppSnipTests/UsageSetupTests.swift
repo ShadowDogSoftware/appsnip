@@ -1,0 +1,492 @@
+import Foundation
+import SQLite3
+import XCTest
+import zlib
+
+@testable import AppSnip
+
+final class UsageSetupTests: XCTestCase {
+  private let phone = PhoneHints(product: "iPhone99,1", build: "99A123", name: "Test phone")
+
+  private final class MemoryStore: UsageConnectionStore {
+    var value: UsageConnection?
+    var enabled: Bool { value != nil }
+    var loads = 0
+    var locked = false
+
+    func load() throws -> UsageConnection {
+      loads += 1
+      guard !locked, let value else { throw UsageIssue.savedConnection }
+      return value
+    }
+
+    func save(_ connection: UsageConnection) throws {
+      guard !locked else { throw UsageIssue.savedConnection }
+      value = connection
+    }
+
+    func forget() { value = nil }
+  }
+
+  private struct Denied: UsageReading {
+    func match(_ phone: PhoneHints, saved: UsageConnection?) throws -> UsagePeer {
+      throw UsageIssue.permission(.sync)
+    }
+    func collect(_ phone: PhoneHints, peer: UsagePeer, ids: [String], saved: UsageConnection?)
+      throws -> UsageResult
+    {
+      XCTFail("A blocked match must never read activity")
+      throw UsageIssue.unsupported
+    }
+  }
+
+  private func fakeUSB() throws -> Inventory {
+    let json = """
+      {"appCount":3,"unmatchedKeeps":0,"usbTag":"\(Data(repeating: 1, count: 32).base64EncodedString())","phone":{"product":"iPhone99,1","build":"99A123","name":"Test phone","osVersion":"27.3"},"apps":[
+        {"bundleId":"example.a","applicationType":"User","keepById":true,"protected":true},
+        {"bundleId":"example.b","applicationType":"User","keepById":true,"protected":true},
+        {"bundleId":"example.other","applicationType":"System","keepById":true,"protected":true}
+      ]}
+      """
+    return try InventoryReader.decode(Data(json.utf8))
+  }
+
+  @MainActor
+  private func settle(_ model: AppModel) async throws {
+    for _ in 0..<500 {
+      if !model.busy && !model.reconnectingUsage && model.usageStep != .reading
+        && model.usageStep != .checking
+      {
+        return
+      }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTFail("Timed out waiting for usage setup")
+  }
+
+  @MainActor
+  func testSkipAndDenialLeaveStorageAvailable() async throws {
+    let scan = try fakeUSB()
+    let model = AppModel(readUSB: { _ in scan }, reader: Denied())
+    model.scanUSB()
+    try await settle(model)
+    XCTAssertEqual(model.deviceName, "Test phone")
+    XCTAssertEqual(model.deviceDetail, "iPhone99,1 · iOS 27.3")
+    XCTAssertNil(model.usageStep)
+    model.startUsage()
+    XCTAssertEqual(model.usageStep, .setup)
+    model.cancelUsage()
+    XCTAssertTrue(model.usageSkipped)
+    model.startUsage()
+    model.checkUsage()
+    try await settle(model)
+    XCTAssertEqual(model.usageStep, .issue(.permission(.sync)))
+    model.confirmUsage()
+    XCTAssertNil(model.activity)
+    model.cancelUsage()
+    XCTAssertEqual(model.page, .overview)
+    XCTAssertEqual(model.apps.count, 2)
+    XCTAssertTrue(model.apps.allSatisfy { $0.activeDays == nil && $0.isProtected })
+  }
+
+  private func readerWithHelper(_ root: URL) throws -> UsageReader {
+    let helper = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("target/release/appsnip-activity")
+    let executable = try XCTUnwrap(
+      FileManager.default.isExecutableFile(atPath: helper.path) ? helper : nil,
+      "Missing activity helper. Run ./scripts/check.sh from the project root.")
+    return UsageReader(library: root, helper: executable)
+  }
+
+  private func fixture() throws -> URL {
+    // Foundation can present /private/var as /var, a symlink rejected by O_NOFOLLOW_ANY.
+    let path = try XCTUnwrap(realpath(FileManager.default.temporaryDirectory.path, nil))
+    defer { free(path) }
+    let root = URL(fileURLWithPath: String(cString: path), isDirectory: true)
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    for folder in UsageFolder.allCases {
+      try FileManager.default.createDirectory(
+        at: folder.url(in: root), withIntermediateDirectories: true)
+    }
+    return root
+  }
+
+  private func database(_ url: URL, _ sql: String) throws {
+    var db: OpaquePointer?
+    guard sqlite3_open(url.path, &db) == SQLITE_OK else { throw UsageIssue.unsupported }
+    defer { sqlite3_close(db) }
+    guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw UsageIssue.unsupported }
+  }
+
+  private func prepare(_ root: URL) throws {
+    try database(
+      UsageFolder.sync.url(in: root).appendingPathComponent("sync.db"),
+      """
+      CREATE TABLE DevicePeer(device_identifier,ids_device_identifier,me,name,model,platform);
+      INSERT INTO DevicePeer VALUES('phone-1','link-1',0,'','99A123',2);
+      """)
+    try database(
+      UsageFolder.models.url(in: root).appendingPathComponent("knowledgeC.db"),
+      """
+      CREATE TABLE ZSYNCPEER(ZRAPPORTID,ZMODEL);
+      INSERT INTO ZSYNCPEER VALUES('link-1','iPhone99,1');
+      """)
+  }
+
+  func testMetadataIncludesCommittedWALWithoutChangingFiles() throws {
+    let root = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try prepare(root)
+    let sync = UsageFolder.sync.url(in: root).appendingPathComponent("sync.db")
+    // Match macOS: another process owns the writable shared-memory mapping.
+    // SQLite connections within one process can share a writer's mapping.
+    let writer = Process()
+    let input = Pipe()
+    let output = Pipe()
+    writer.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+    writer.arguments = ["-noinit", "-batch", "-safe", "-bail", sync.path]
+    writer.standardInput = input
+    writer.standardOutput = output
+    try writer.run()
+    defer {
+      try? input.fileHandleForWriting.close()
+      writer.waitUntilExit()
+    }
+    try input.fileHandleForWriting.write(
+      contentsOf: Data(
+        "PRAGMA journal_mode=WAL; UPDATE DevicePeer SET name='Test phone'; SELECT changes();\n".utf8
+      ))
+    XCTAssertEqual(output.fileHandleForReading.readData(ofLength: 6), Data("wal\n1\n".utf8))
+    func snapshot() throws -> [Data] {
+      try ["", "-wal", "-shm"].map { try Data(contentsOf: URL(fileURLWithPath: sync.path + $0)) }
+    }
+    let before = try snapshot()
+    let peer = try UsageReader(library: root).match(phone)
+    XCTAssertTrue(peer.matchedName)
+    XCTAssertTrue(try snapshot() == before)
+  }
+
+  func testRefusesConflictingOrChangedPeerBeforeReadingActivity() throws {
+    let root = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try prepare(root)
+    let service = UsageReader(library: root)
+    let peer = try service.match(phone)
+    XCTAssertTrue(peer.matchedBuild && !peer.matchedName)
+    let wrong = PhoneHints(product: phone.product, build: "99B456", name: phone.name)
+    XCTAssertThrowsError(try service.match(wrong)) { XCTAssertEqual($0 as? UsageIssue, .mismatch) }
+    let sync = UsageFolder.sync.url(in: root).appendingPathComponent("sync.db")
+    try database(sync, "UPDATE DevicePeer SET device_identifier='phone-2';")
+    XCTAssertThrowsError(try service.collect(phone, peer: peer, ids: ["example.a"])) {
+      XCTAssertEqual($0 as? UsageIssue, .mismatch)
+    }
+
+    try database(sync, "INSERT INTO DevicePeer VALUES('other','link-2',0,'','99A123',2);")
+    XCTAssertThrowsError(try service.match(phone)) { XCTAssertEqual($0 as? UsageIssue, .ambiguous) }
+  }
+
+  func testMultipleSyncedPhonesRequireExactlyOneConsistentMatch() throws {
+    let root = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try prepare(root)
+    let service = UsageReader(library: root)
+    let sync = UsageFolder.sync.url(in: root).appendingPathComponent("sync.db")
+    let models = UsageFolder.models.url(in: root).appendingPathComponent("knowledgeC.db")
+    try database(sync, "INSERT INTO DevicePeer VALUES('phone-2','link-2',0,'Second','99A123',2);")
+    try database(models, "INSERT INTO ZSYNCPEER VALUES('link-2','iPhone99,2');")
+    let other = PhoneHints(product: "iPhone99,2", build: "99A123", name: "Second")
+    XCTAssertEqual(try service.match(phone).id, "phone-1")
+    XCTAssertEqual(try service.match(other).id, "phone-2")
+    try database(models, "UPDATE ZSYNCPEER SET ZMODEL='iPhone99,2' WHERE ZRAPPORTID='link-1';")
+    XCTAssertThrowsError(try service.match(other)) { XCTAssertEqual($0 as? UsageIssue, .ambiguous) }
+    try database(sync, "UPDATE DevicePeer SET name='First' WHERE device_identifier='phone-1';")
+    XCTAssertEqual(try service.match(other).id, "phone-2")
+    try database(
+      sync,
+      "UPDATE DevicePeer SET ids_device_identifier='LINK-2' WHERE device_identifier='phone-1';")
+    XCTAssertThrowsError(try service.match(other)) { XCTAssertEqual($0 as? UsageIssue, .ambiguous) }
+  }
+
+  func testMissingActivityDirectoryIsNotAPermissionRequest() throws {
+    let root = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try prepare(root)
+    let service = UsageReader(library: root)
+    let peer = try service.match(phone)
+    let folder = UsageFolder.activity.url(in: root)
+    XCTAssertThrowsError(try service.collect(phone, peer: peer, ids: ["example.a"])) {
+      XCTAssertEqual($0 as? UsageIssue, .waiting)
+    }
+
+    try FileManager.default.removeItem(at: folder)
+    XCTAssertThrowsError(try service.collect(phone, peer: peer, ids: ["example.a"])) {
+      XCTAssertEqual($0 as? UsageIssue, .missingActivityFolder)
+    }
+    XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+  }
+
+  func testRememberedPeerStillRejectsAliasCollisionsAndConflictingHints() throws {
+    let root = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try prepare(root)
+    let service = UsageReader(library: root)
+    let peer = try service.match(phone)
+    let saved = UsageConnection(
+      key: Data(repeating: 1, count: 32),
+      tag: Data(repeating: 2, count: 32), peer: peer)
+    let sync = UsageFolder.sync.url(in: root).appendingPathComponent("sync.db")
+    for (id, link) in [("PHONE-1", "link-2"), ("phone-2", "LINK-1")] {
+      try database(sync, "INSERT INTO DevicePeer VALUES('\(id)','\(link)',0,'','99A123',2);")
+      XCTAssertThrowsError(try service.match(phone, saved: saved)) {
+        XCTAssertEqual($0 as? UsageIssue, .ambiguous)
+      }
+      try database(sync, "DELETE FROM DevicePeer WHERE device_identifier='\(id)';")
+    }
+    try database(sync, "UPDATE DevicePeer SET model='99B456';")
+    XCTAssertThrowsError(try service.collect(phone, peer: peer, ids: ["example.a"], saved: saved)) {
+      XCTAssertEqual($0 as? UsageIssue, .mismatch)
+    }
+    try database(sync, "UPDATE DevicePeer SET model='99A123', ids_device_identifier='link-2';")
+    XCTAssertThrowsError(try service.match(phone, saved: saved)) {
+      XCTAssertEqual($0 as? UsageIssue, .mismatch)
+    }
+  }
+
+  private func segment() -> Data {
+    var result = Data("SEGB".utf8)
+    func append<T: FixedWidthInteger>(_ value: T) {
+      var raw = value.littleEndian
+      withUnsafeBytes(of: &raw) { result.append(contentsOf: $0) }
+    }
+    append(UInt32(1))
+    result.append(Data(repeating: 0, count: 24))
+    let eventTime = (Date().timeIntervalSinceReferenceDate - 3600).bitPattern
+    var record: [UInt8] = [24, 1, 33]
+    record += withUnsafeBytes(of: eventTime.littleEndian) { Array($0) }
+    record += [50, 9] + Array("example.a".utf8)
+    append(UInt32(crc32(0, record, UInt32(record.count))))
+    append(UInt32(0))
+    result.append(contentsOf: record)
+    append(UInt32(result.count - 32))
+    append(UInt32(1))
+    append(eventTime)
+    return result
+  }
+
+  @MainActor
+  func testRememberedUsageRequiresSamePhoneAndPeerAndCanBeForgotten() async throws {
+    let store = MemoryStore()
+    let scan = try fakeUSB()
+    let root = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try prepare(root)
+    let service = try readerWithHelper(root)
+    let dir = UsageFolder.activity.url(in: root).appendingPathComponent("phone-1")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    try segment().write(to: dir.appendingPathComponent("123"))
+    let first = AppModel(readUSB: { _ in scan }, reader: service, connectionStore: store)
+    first.scanUSB()
+    try await settle(first)
+    XCTAssertNil(first.activity)
+    first.startUsage()
+    first.checkUsage()
+    try await settle(first)
+    XCTAssertNil(store.value)
+    first.confirmUsage(remember: true)
+    try await settle(first)
+    let saved = try XCTUnwrap(store.value)
+    XCTAssertTrue(first.rememberedPhone)
+    XCTAssertEqual(first.activity?.observedApps, 1)
+    first.disconnect()
+    XCTAssertNil(first.activity)
+    XCTAssertTrue(first.hasSavedUsage)
+    let sync = UsageFolder.sync.url(in: root).appendingPathComponent("sync.db")
+    let models = UsageFolder.models.url(in: root).appendingPathComponent("knowledgeC.db")
+    try database(sync, "INSERT INTO DevicePeer VALUES('other','other-link',0,'','99A123',2);")
+    try database(models, "INSERT INTO ZSYNCPEER VALUES('other-link','iPhone99,1');")
+    XCTAssertThrowsError(try service.match(phone)) { XCTAssertEqual($0 as? UsageIssue, .ambiguous) }
+    let same = AppModel(
+      readUSB: { request in
+        guard request.dropFirst().prefix(32) == saved.key else { throw ScanError.phoneMismatch }
+        return scan
+      }, reader: service, connectionStore: store)
+    XCTAssertEqual(store.loads, 0, "Launching does not access Keychain or Screen Time.")
+    same.scanUSB()
+    try await settle(same)
+    XCTAssertNil(same.usageStep)
+    XCTAssertNil(same.reconnectIssue)
+    XCTAssertEqual(same.activity?.observedApps, 1)
+    try database(models, "DELETE FROM ZSYNCPEER WHERE ZRAPPORTID='other-link';")
+    same.refresh()
+    same.scanUSB()
+    try await settle(same)
+    XCTAssertEqual(same.apps.first?.activeDays, 1)
+    XCTAssertNil(same.usageStep)
+    same.disconnect()
+
+    let different = AppModel(
+      readUSB: { _ in
+        var other = scan
+        other.usbTag = Data(repeating: 2, count: 32)
+        return other
+      }, reader: Denied(), connectionStore: store)
+    different.scanUSB()
+    try await settle(different)
+    XCTAssertFalse(different.rememberedPhone)
+    XCTAssertNil(different.reconnectIssue)
+    XCTAssertNil(different.activity)
+    different.disconnect()
+
+    try database(models, "INSERT INTO ZSYNCPEER VALUES('other-link','iPhone99,1');")
+    try database(
+      sync, "UPDATE DevicePeer SET device_identifier='phone-2' WHERE device_identifier='phone-1';")
+    same.scanUSB()
+    try await settle(same)
+    XCTAssertEqual(same.reconnectIssue, .mismatch)
+    XCTAssertNil(same.usageStep)
+    XCTAssertNil(same.activity)
+    XCTAssertTrue(same.apps.allSatisfy { $0.activeDays == nil && $0.isProtected })
+    same.forgetUsage()
+    XCTAssertNil(store.value)
+    same.disconnect()
+    try database(
+      sync, "UPDATE DevicePeer SET device_identifier='phone-1' WHERE device_identifier='phone-2';")
+    first.scanUSB()
+    try await settle(first)
+    XCTAssertNil(first.activity)
+    XCTAssertNil(first.reconnectIssue)
+  }
+
+  @MainActor
+  func testKeychainSaveFailureKeepsCurrentInsightsWithoutEnablingReconnect() async throws {
+    let root = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try prepare(root)
+    let dir = UsageFolder.activity.url(in: root).appendingPathComponent("phone-1")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    try segment().write(to: dir.appendingPathComponent("123"))
+    let scan = try fakeUSB()
+    let store = MemoryStore()
+    store.locked = true
+    let model = AppModel(
+      readUSB: { _ in scan }, reader: try readerWithHelper(root), connectionStore: store)
+    model.scanUSB()
+    try await settle(model)
+    model.startUsage()
+    model.checkUsage()
+    try await settle(model)
+    model.confirmUsage(remember: true)
+    try await settle(model)
+    XCTAssertEqual(model.activity?.observedApps, 1)
+    XCTAssertNotNil(model.error)
+    XCTAssertFalse(model.hasSavedUsage || model.rememberedPhone || store.enabled)
+    model.disconnect()
+    model.scanUSB()
+    try await settle(model)
+    XCTAssertNil(model.activity)
+    XCTAssertNil(model.usageStep)
+    XCTAssertEqual(store.loads, 0)
+    XCTAssertEqual(model.apps.count, 2)
+  }
+
+  @MainActor
+  func testForgettingUsageDoesNotForgetAlwaysKeep() async throws {
+    let scan = try storageReviewFixture()
+    let store = MemoryStore()
+    let keeps = TestKeepStore()
+    store.value = UsageConnection(
+      key: Data(repeating: 11, count: 32), tag: try XCTUnwrap(scan.usbTag),
+      peer: UsagePeer(id: "sample", link: "sample-link", matchedName: false, matchedBuild: true))
+    let model = AppModel(
+      readUSB: { _ in scan }, reader: Denied(), connectionStore: store, keepStore: keeps)
+    model.scanUSB()
+    try await settle(model)
+    XCTAssertEqual(model.reconnectIssue, .permission(.sync))
+    model.setKeep(.always, for: try XCTUnwrap(model.apps.first))
+    model.forgetUsage()
+    XCTAssertNil(store.value)
+    XCTAssertTrue(try XCTUnwrap(model.apps.first).alwaysKept)
+    model.disconnect()
+    model.scanUSB()
+    try await settle(model)
+    XCTAssertNil(model.reconnectIssue)
+    XCTAssertTrue(try XCTUnwrap(model.apps.first).alwaysKept)
+    XCTAssertFalse(model.hasSavedUsage)
+    XCTAssertEqual(store.loads, 1)
+  }
+
+  @MainActor
+  func testUnavailableSavedConnectionLeavesStorageAndDoesNotPrompt() async throws {
+    let scan = try fakeUSB()
+    let store = MemoryStore()
+    let peer = UsagePeer(id: "sample", link: "sample-link", matchedName: false, matchedBuild: true)
+    store.value = UsageConnection(
+      key: Data(repeating: 5, count: 32), tag: try XCTUnwrap(scan.usbTag), peer: peer)
+    store.locked = true
+    let model = AppModel(readUSB: { _ in scan }, reader: Denied(), connectionStore: store)
+    model.scanUSB()
+    try await settle(model)
+    XCTAssertEqual(model.reconnectIssue, .savedConnection)
+    XCTAssertEqual(model.apps.count, 2)
+    XCTAssertNil(model.usageStep)
+    XCTAssertNil(model.activity)
+    model.disconnect()
+    store.locked = false
+    model.scanUSB()
+    try await settle(model)
+    XCTAssertEqual(model.reconnectIssue, .permission(.sync))
+    XCTAssertNil(model.usageStep)
+    XCTAssertNil(model.activity)
+    model.clearUsage()
+    XCTAssertNil(store.value)
+    XCTAssertFalse(model.hasSavedUsage)
+  }
+
+  @MainActor
+  func testGuidedUSBToUsageWithoutFilesFromUser() async throws {
+    let root = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try prepare(root)
+    let scan = try fakeUSB()
+    let service = try readerWithHelper(root)
+    let store = MemoryStore()
+    let model = AppModel(readUSB: { _ in scan }, reader: service, connectionStore: store)
+    model.scanUSB()
+    try await settle(model)
+    model.toggleStorageReview(try XCTUnwrap(model.apps.first))
+    model.startUsage()
+    model.checkUsage()
+    try await settle(model)
+    // No activity directory exists for this peer until after the consent screen.
+    guard case .confirm = model.usageStep else { return XCTFail("Expected phone confirmation") }
+    XCTAssertNil(model.activity)
+    let dir = UsageFolder.activity.url(in: root).appendingPathComponent("phone-1")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    try segment().write(to: dir.appendingPathComponent("123"))
+    model.confirmUsage()
+    try await settle(model)
+    XCTAssertNil(store.value)
+    XCTAssertNil(model.usageStep)
+    XCTAssertEqual(model.activity?.observedApps, 1)
+    XCTAssertEqual(model.storageReviewApps.first?.activeDays, 1)
+    XCTAssertFalse(
+      DeletionRules.warnings(for: try XCTUnwrap(model.storageReviewApps.first)).isEmpty)
+    XCTAssertFalse(model.canReview)
+    XCTAssertEqual(model.apps.first?.activeDays, 1)
+    XCTAssertNil(model.apps.last?.activeDays)
+    XCTAssertTrue(model.apps.allSatisfy { $0.isProtected && !$0.canSelect })
+    XCTAssertEqual(model.systemItems.count, 1)
+    model.clearUsage()
+    XCTAssertNil(model.activity)
+    XCTAssertEqual(model.storageReviewApps.map(\.id), ["example.a"])
+    XCTAssertNil(model.storageReviewApps.first?.activeDays)
+    XCTAssertTrue(model.apps.allSatisfy { $0.activeDays == nil })
+    model.startUsage()
+    model.checkUsage()
+    model.disconnect()
+    try await settle(model)
+    XCTAssertNil(model.usageStep)
+    XCTAssertTrue(model.apps.isEmpty)
+  }
+}
