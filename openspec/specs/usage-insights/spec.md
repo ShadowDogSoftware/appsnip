@@ -43,8 +43,13 @@ The reader MUST offer only synced devices that could be the scanned iPhone, and 
 
 #### Scenario: Remembered association
 - **WHEN** the owner opts in to remembering the phone and a read succeeds
-- **THEN** future requested scans can reconnect only for the same USB identity and confirmed peer
-- **AND** no activity history is saved with that association
+- **THEN** its usage loads by itself on later scans, for the same USB identity and confirmed peer only
+- **AND** other remembered phones are kept, and no activity history is saved
+
+#### Scenario: Something is in the way
+- **WHEN** a remembered phone can't reconnect, or the owner skipped usage earlier
+- **THEN** AppSnip asks only about what's in the way, such as a folder, and keeps the saved choice
+- **AND** the owner chooses a device again only if the saved one is gone
 
 #### Scenario: Save or reconnect fails
 - **WHEN** saving the association fails
@@ -54,7 +59,7 @@ The reader MUST offer only synced devices that could be the scanned iPhone, and 
 
 #### Scenario: Forget usage
 - **WHEN** the owner disconnects insights for the remembered phone
-- **THEN** derived activity is cleared and automatic reuse is disabled without deleting keep rules or changing macOS permissions
+- **THEN** derived activity is cleared and that phone is forgotten, without affecting other remembered phones, keep rules or macOS permissions
 
 ### Requirement: Bounded activity evidence
 

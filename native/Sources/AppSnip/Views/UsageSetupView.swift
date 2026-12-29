@@ -36,7 +36,9 @@ struct UsageActions: View {
         Text("Use Screen Time on this Mac to see recent app activity. This is optional.")
       }
       Button(
-        model.reconnectIssue == nil ? "Set up usage insights…" : "Review connection…",
+        model.rememberedPhone
+          ? "Reconnect usage insights"
+          : model.reconnectIssue == nil ? "Set up usage insights…" : "Review connection…",
         action: model.startUsage
       )
       .buttonStyle(.borderedProminent)
@@ -165,9 +167,7 @@ struct UsageSetupView: View {
         Toggle("Remember this iPhone on this Mac", isOn: $remember)
           .toggleStyle(.checkbox)
         Text(
-          model.hasSavedUsage
-            ? "Replace the saved connection for future scans. No activity is saved. Forget it in Privacy."
-            : "Save a match in Keychain to include usage on future scans. No activity is saved. Forget it in Privacy."
+          "Usage loads by itself when you scan this iPhone again. No activity is saved. You can forget it in Privacy."
         ).font(.callout).foregroundStyle(.secondary)
       case .reading:
         ProgressView("Matching activity with the current inventory…")

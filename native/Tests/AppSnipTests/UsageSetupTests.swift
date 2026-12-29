@@ -9,23 +9,25 @@ final class UsageSetupTests: XCTestCase {
   private let phone = PhoneHints(product: "iPhone99,1", build: "99A123", name: "Test phone")
 
   private final class MemoryStore: UsageConnectionStore {
-    var value: UsageConnection?
-    var enabled: Bool { value != nil }
+    var values = [UsageConnection]()
+    var value: UsageConnection? {
+      get { values.first }
+      set { values = newValue.map { [$0] } ?? [] }
+    }
+    var enabled: Bool { !values.isEmpty }
     var loads = 0
     var locked = false
 
-    func load() throws -> UsageConnection {
+    func load() throws -> [UsageConnection] {
       loads += 1
-      guard !locked, let value else { throw UsageIssue.savedConnection }
-      return value
+      guard !locked, values.isValid else { throw UsageIssue.savedConnection }
+      return values
     }
 
-    func save(_ connection: UsageConnection) throws {
+    func save(_ connections: [UsageConnection]) throws {
       guard !locked else { throw UsageIssue.savedConnection }
-      value = connection
+      values = connections
     }
-
-    func forget() { value = nil }
   }
 
   private struct Denied: UsageReading {
@@ -270,6 +272,196 @@ final class UsageSetupTests: XCTestCase {
     try await settle(model)
     XCTAssertNil(model.usageStep, "A remembered device isn’t asked about again.")
     XCTAssertEqual(model.apps.first { $0.id == "example.a" }?.activeDays, 1)
+  }
+
+  // Blocks a chosen number of checks, as macOS does when it wants a folder allowed again.
+  private final class Blocked: UsageReading, @unchecked Sendable {
+    let reader: UsageReader
+    var remaining = 0
+    init(_ reader: UsageReader) { self.reader = reader }
+
+    func candidates(_ phone: PhoneHints, saved: UsageConnection?) throws -> [UsagePeer] {
+      if remaining > 0 {
+        remaining -= 1
+        throw UsageIssue.permission(.sync)
+      }
+      return try reader.candidates(phone, saved: saved)
+    }
+
+    func collect(_ phone: PhoneHints, peer: UsagePeer, ids: [String], saved: UsageConnection?)
+      throws -> UsageResult
+    {
+      try reader.collect(phone, peer: peer, ids: ids, saved: saved)
+    }
+  }
+
+  @MainActor
+  func testRemembersEveryPhoneAndNeverAsksTwice() async throws {
+    let root = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    // Two unnamed phones of the same model, so only the owner can tell them apart.
+    try database(
+      UsageFolder.sync.url(in: root).appendingPathComponent("sync.db"),
+      """
+      CREATE TABLE DevicePeer(device_identifier,ids_device_identifier,me,name,model,platform);
+      INSERT INTO DevicePeer VALUES('first','link-1',0,NULL,'27D1',2);
+      INSERT INTO DevicePeer VALUES('second','link-2',0,NULL,'27D1',2);
+      """)
+    try database(
+      UsageFolder.models.url(in: root).appendingPathComponent("knowledgeC.db"),
+      """
+      CREATE TABLE ZSYNCPEER(ZRAPPORTID,ZMODEL);
+      INSERT INTO ZSYNCPEER VALUES('link-1','iPhone17,1'); INSERT INTO ZSYNCPEER VALUES('link-2','iPhone17,1');
+      """)
+    try addActivity(root, "first")
+    try addActivity(root, "second")
+    let device = try FakePhone([.init("A", "example.a")])
+    let helpers = device.helpers
+    let store = MemoryStore()
+    let reader = Blocked(UsageReader(library: root))
+    func open() -> AppModel {
+      AppModel(
+        readUSB: { try USBReader.scan($0, helpers: helpers) }, reader: reader,
+        connectionStore: store)
+    }
+    let udids = [FakePhone.udid, "00008140-FFFFFFFFFFFFFFFF"]
+
+    var model = open()
+    for (udid, choice) in zip(udids, ["first", "second"]) {
+      device.udids = [udid]
+      try device.update()
+      if model.source == .usb {
+        model.refresh()
+        model.switchPhone()
+      } else {
+        model.scanUSB()
+      }
+      try await settle(model)
+      XCTAssertFalse(model.rememberedPhone)
+      XCTAssertNil(model.activity, "One phone’s activity never appears for another.")
+      model.startUsage()
+      model.checkUsage()
+      try await settle(model)
+      guard case .choose(let peers) = model.usageStep else { return XCTFail("Expected a choice") }
+      model.chooseUsage(try XCTUnwrap(peers.first { $0.id == choice }))
+      model.confirmUsage(remember: true)
+      try await settle(model)
+      XCTAssertNotNil(model.activity)
+    }
+    XCTAssertEqual(store.values.count, 2)
+
+    // After a restart, both load by themselves, in any order.
+    model = open()
+    for udid in udids + udids.reversed() {
+      device.udids = [udid]
+      try device.update()
+      if model.source == .usb {
+        model.refresh()
+        model.switchPhone()
+      } else {
+        model.scanUSB()
+      }
+      try await settle(model)
+      XCTAssertNil(model.usageStep)
+      XCTAssertNil(model.reconnectIssue)
+      XCTAssertNotNil(model.activity)
+    }
+
+    // A folder prompt only asks about the folder. The saved choice is kept.
+    reader.remaining = 2
+    model.refresh()
+    model.scanUSB()
+    try await settle(model)
+    XCTAssertEqual(model.reconnectIssue, .permission(.sync))
+    model.startUsage()
+    try await settle(model)
+    XCTAssertEqual(model.usageStep, .issue(.permission(.sync)))
+    model.checkUsage()
+    try await settle(model)
+    XCTAssertNil(model.usageStep, "No device picker or confirmation.")
+    XCTAssertNotNil(model.activity)
+
+    // The same goes for changing your mind after Not now.
+    model.skipUsage()
+    model.refresh()
+    model.scanUSB()
+    try await settle(model)
+    XCTAssertNil(model.activity)
+    model.startUsage()
+    try await settle(model)
+    XCTAssertNil(model.usageStep)
+    XCTAssertNotNil(model.activity)
+
+    // Forgetting one phone keeps the other.
+    model.forgetUsage()
+    XCTAssertEqual(store.values.count, 1)
+    XCTAssertTrue(model.hasSavedUsage)
+    XCTAssertFalse(model.rememberedPhone)
+    XCTAssertNil(model.activity)
+  }
+
+  @MainActor
+  func testSavedDeviceThatDisappearedLeadsBackToTheChoice() async throws {
+    let root = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try prepare(root)
+    try addActivity(root, "phone-1")
+    let store = MemoryStore()
+    let scan = try fakeUSB()
+    let model = AppModel(
+      readUSB: { _ in scan }, reader: UsageReader(library: root), connectionStore: store)
+    model.scanUSB()
+    try await settle(model)
+    model.startUsage()
+    model.checkUsage()
+    try await settle(model)
+    model.confirmUsage(remember: true)
+    try await settle(model)
+    XCTAssertEqual(store.values.count, 1)
+    try database(
+      UsageFolder.sync.url(in: root).appendingPathComponent("sync.db"),
+      "UPDATE DevicePeer SET device_identifier='phone-2';")
+    model.refresh()
+    model.scanUSB()
+    try await settle(model)
+    XCTAssertEqual(model.reconnectIssue, .mismatch)
+    model.startUsage()
+    try await settle(model)
+    XCTAssertEqual(model.usageStep, .issue(.mismatch))
+    model.checkUsage()
+    try await settle(model)
+    guard case .confirm(let peer) = model.usageStep else { return XCTFail("Expected a choice") }
+    XCTAssertEqual(peer.id, "phone-2")
+  }
+
+  func testReadsTheSinglePhoneSavedByOlderVersions() throws {
+    let old = UsageConnection(
+      key: Data(repeating: 1, count: 32), tag: Data(repeating: 2, count: 32),
+      peer: UsagePeer(id: "a", link: "b"))
+    XCTAssertEqual(try LocalUsageConnectionStore.decode(JSONEncoder().encode(old)), [old])
+    let other = UsageConnection(
+      key: old.key, tag: Data(repeating: 3, count: 32), peer: UsagePeer(id: "c", link: ""))
+    let both = [old].remembering(other)
+    XCTAssertEqual(try LocalUsageConnectionStore.decode(JSONEncoder().encode(both)), both)
+    XCTAssertEqual(both.remembering(old), [other, old])
+    let newKey = UsageConnection(
+      key: Data(repeating: 9, count: 32), tag: old.tag, peer: UsagePeer(id: "a", link: "b"))
+    XCTAssertEqual(both.remembering(newKey), [newKey])
+    XCTAssertThrowsError(try LocalUsageConnectionStore.decode(Data("[]".utf8)))
+    XCTAssertThrowsError(try LocalUsageConnectionStore.decode(JSONEncoder().encode([old, newKey])))
+  }
+
+  // Uses the real Keychain with an item that exists only during this test.
+  func testKeychainItemSurvivesSavingAndReading() throws {
+    let item = LocalKeychainItem(service: "com.shadowdog.appsnip.test", account: UUID().uuidString)
+    defer { try? item.delete() }
+    XCTAssertThrowsError(try item.read())
+    try item.save(Data("one".utf8))
+    XCTAssertEqual(try item.read(), Data("one".utf8))
+    try item.save(Data("two".utf8))
+    XCTAssertEqual(try item.read(), Data("two".utf8))
+    try item.delete()
+    XCTAssertThrowsError(try item.read())
   }
 
   func testUnnamedDevicesShowTheModelAndTheLikelyMatch() {

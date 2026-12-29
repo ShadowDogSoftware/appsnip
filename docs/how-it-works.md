@@ -56,7 +56,7 @@ AppSnip has no analytics and makes no internet connections. If you [connect an A
 | App list, sizes, icons and usage summary | In memory until you disconnect or quit |
 | Deletion history, including app names and the iPhone's name | `~/Library/Application Support/com.shadowdog.appsnip/removals.json`. Clear it in **History** |
 | Apps you always keep | Keychain, as keyed fingerprints rather than names |
-| Remembered iPhone for usage insights | Keychain, only if you turn it on. Remove it in **Privacy** |
+| Remembered iPhones for usage insights | Keychain, only if you turn it on for each one. Remove them in **Privacy** |
 
 ## How it's tested
 
@@ -92,7 +92,7 @@ Usage insights have their own codes. Storage and deletion work without them.
 
 | Code | Meaning |
 |---|---|
-| ST-1 | The remembered iPhone couldn't be read from the Keychain. Set it up again |
+| ST-1 | Your remembered iPhones couldn't be read from the Keychain. Set this one up again |
 | ST-2 | macOS needs you to allow a folder |
 | ST-3 | This Mac has no folder for synced activity. Check Screen Time sharing |
 | ST-4 | The scan is out of date. Scan the iPhone again |

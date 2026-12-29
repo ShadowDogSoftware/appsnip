@@ -119,7 +119,13 @@ final class AppModel: ObservableObject {
   private var usbKey = SymmetricKey(size: .bits256)
   private let reader: any UsageReading
   private let connectionStore: (any UsageConnectionStore)?
-  private var savedConnection: UsageConnection?
+  private var savedConnections = [UsageConnection]()
+  // The one for the scanned iPhone.
+  private var savedConnection: UsageConnection? {
+    scan?.usbTag.flatMap { tag in savedConnections.first { $0.tag == tag } }
+  }
+  // False once the saved device turns out to be gone, so the owner can choose again.
+  private var usesSavedDevice = false
   private var scan: Inventory?
   private var sessionKeeps = Set<String>()
   private let keepStore: (any KeepStore)?
@@ -203,12 +209,11 @@ final class AppModel: ObservableObject {
     if previous == nil { hasSavedUsage = connectionStore?.enabled == true }
     if previous == nil, let connectionStore, hasSavedUsage {
       do {
-        let connection = try connectionStore.load()
-        savedConnection = connection
-        usbKey = SymmetricKey(data: connection.key)
+        savedConnections = try connectionStore.load()
+        if let key = savedConnections.first?.key { usbKey = SymmetricKey(data: key) }
         reconnectIssue = nil
       } catch {
-        savedConnection = nil
+        savedConnections = []
         reconnectIssue = .savedConnection
       }
     }
@@ -320,7 +325,7 @@ final class AppModel: ObservableObject {
       keepRules = KeepRules()
       keepsUnavailable = false
       changes = nil
-      savedConnection = nil
+      savedConnections = []
       rememberedPhone = false
       reconnectIssue = nil
       usbKey = SymmetricKey(size: .bits256)
@@ -331,9 +336,9 @@ final class AppModel: ObservableObject {
     lastScan = Date()
     page = .overview
     if origin == .usb {
-      rememberedPhone = savedConnection != nil && savedConnection?.tag == inventory.usbTag
-      if rememberedPhone, !usageSkipped, reconnectIssue == nil, let savedConnection {
-        matchUsage(saved: savedConnection)
+      rememberedPhone = savedConnection != nil
+      if !usageSkipped, reconnectIssue == nil, let savedConnection {
+        matchUsage(saved: savedConnection, quietly: true)
       }
     }
   }
@@ -351,7 +356,7 @@ final class AppModel: ObservableObject {
     keepsUnavailable = false
     clearStorageReview()
     changes = nil
-    savedConnection = nil
+    savedConnections = []
     rememberedPhone = false
     reconnectIssue = nil
     usbKey = SymmetricKey(size: .bits256)
@@ -398,10 +403,13 @@ final class AppModel: ObservableObject {
   func startUsage() {
     guard source == .usb, !busy, !running, !reconnectingUsage, usageStep == nil else { return }
     reconnectIssue = nil
-    if rememberedPhone, usageChecked != nil, let savedConnection {
-      matchUsage(saved: savedConnection)
+    if let savedConnection {
+      // The owner already chose a device for this iPhone. Only ask about what's in the way.
+      usesSavedDevice = true
+      matchUsage(saved: savedConnection, quietly: usageChecked != nil)
       return
     }
+    usesSavedDevice = false
     usageStep = .setup
   }
 
@@ -434,23 +442,24 @@ final class AppModel: ObservableObject {
     resetUsage()
   }
 
+  // Forgets the scanned iPhone, or every remembered one if it isn't among them.
   func forgetUsage() {
     guard let connectionStore, hasSavedUsage else { return }
+    let kept = savedConnection.map { saved in savedConnections.filter { $0 != saved } } ?? []
     if rememberedPhone {
       usageSkipped = true
       resetUsage()
     }
-    savedConnection = nil
+    savedConnections = kept
     rememberedPhone = false
     reconnectIssue = nil
     do {
-      try connectionStore.forget()
-      hasSavedUsage = false
+      try connectionStore.save(kept)
     } catch {
-      hasSavedUsage = connectionStore.enabled
       self.error =
-        "Automatic usage checks are off, but the saved item couldn’t be removed from the Mac keychain."
+        "AppSnip couldn’t update the remembered iPhones in the Mac keychain. Try again."
     }
+    hasSavedUsage = connectionStore.enabled
   }
 
   private func resetUsage() {
@@ -491,7 +500,7 @@ final class AppModel: ObservableObject {
     case .setup, .issue: break
     default: return
     }
-    matchUsage(saved: nil)
+    matchUsage(saved: usesSavedDevice ? savedConnection : nil, quietly: false)
   }
 
   private func usageFailed(_ issue: UsageIssue) {
@@ -499,12 +508,14 @@ final class AppModel: ObservableObject {
       finishUsageRequest()
       reconnectIssue = issue
     } else {
+      if issue == .mismatch || issue == .ambiguous { usesSavedDevice = false }
       usageStep = .issue(issue)
     }
   }
 
-  private func matchUsage(saved: UsageConnection?) {
-    reconnectingUsage = saved != nil
+  // Quietly means without the setup window, for a remembered iPhone.
+  private func matchUsage(saved: UsageConnection?, quietly: Bool) {
+    reconnectingUsage = quietly
     guard !stale, let scan, let phone = scan.phone, !scan.apps.isEmpty,
       saved == nil || saved?.tag == scan.usbTag
     else {
@@ -535,6 +546,7 @@ final class AppModel: ObservableObject {
             usageFailed(.mismatch)
             return
           }
+          if !quietly { usageStep = .reading }
           readUsage(peer, scan: scan, phone: phone, remember: false, saved: saved)
         } else {
           usageStep = peers.count == 1 ? .confirm(peers[0]) : .choose(peers)
@@ -586,8 +598,9 @@ final class AppModel: ObservableObject {
           let connection = UsageConnection(
             key: usbKey.withUnsafeBytes { Data($0) }, tag: tag, peer: peer)
           do {
-            try connectionStore.save(connection)
-            savedConnection = connection
+            let connections = savedConnections.remembering(connection)
+            try connectionStore.save(connections)
+            savedConnections = connections
             hasSavedUsage = true
             rememberedPhone = true
           } catch {

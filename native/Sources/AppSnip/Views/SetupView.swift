@@ -34,7 +34,7 @@ struct SetupView: View {
           Label("Optional usage insights", systemImage: "chart.bar.fill").font(.headline)
           Text(
             model.hasSavedUsage
-              ? "When you scan your remembered iPhone, AppSnip checks its Screen Time connection automatically. Manage this in Privacy."
+              ? "When you scan an iPhone you asked AppSnip to remember, its usage loads automatically. Manage this in Privacy."
               : "After the scan, AppSnip can guide you through connecting Screen Time. No extra setup is needed to review storage."
           )
           .foregroundStyle(.secondary)
@@ -96,7 +96,7 @@ struct PrivacyView: View {
         case .none:
           Text(
             model.hasSavedUsage
-              ? "Your remembered iPhone reconnects to usage insights only when you scan it."
+              ? "Remembered iPhones reconnect to usage insights only when you scan them."
               : "Analyze your wired iPhone first. Then set up usage insights here or from Overview."
           )
           .fixedSize(horizontal: false, vertical: true)
@@ -108,7 +108,9 @@ struct PrivacyView: View {
             "These are fictional usage insights. No Screen Time information is read in the demo.")
         }
         if model.hasSavedUsage && !(model.rememberedPhone && model.usageChecked != nil) {
-          Button("Forget remembered iPhone", action: model.forgetUsage)
+          Button(
+            model.rememberedPhone ? "Forget this iPhone" : "Forget all remembered iPhones",
+            action: model.forgetUsage)
         }
         DisclosureGroup("About Mac permissions") {
           Text(
