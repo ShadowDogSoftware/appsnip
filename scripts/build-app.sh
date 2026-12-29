@@ -1,10 +1,18 @@
 #!/bin/bash
-# Builds dist/AppSnip.app for use on this Mac. See release-app.sh for a signed download.
+# Runs every test, then builds dist/AppSnip.app for use on this Mac. Use --fast to skip the
+# tests while working on something. See release-app.sh for a signed download.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 export MACOSX_DEPLOYMENT_TARGET=14.0
 export CARGO_TARGET_DIR="$PWD/target"
+
+if [[ $# -eq 0 ]]; then
+  ./scripts/check.sh
+elif [[ $# -ne 1 || $1 != --fast ]]; then
+  echo "Usage: $0 [--fast]" >&2
+  exit 2
+fi
 
 app=dist/AppSnip.app
 contents="$app/Contents"
@@ -25,13 +33,12 @@ install -m 755 "$swift_bin/AppSnip" "$contents/MacOS/AppSnip"
 install -m 755 "$swift_bin/AppSnipAgent" "$contents/Helpers/AppSnipAgent"
 install -m 755 target/release/appsnip-usb "$contents/Helpers/AppSnipUSB"
 install -m 755 target/release/appsnip-remove "$contents/Helpers/AppSnipRemove"
-install -m 755 target/release/appsnip-activity "$contents/Helpers/AppSnipActivity"
 
 # Ad hoc signatures work only on the Mac that built the app.
-for helper in AppSnipUSB AppSnipRemove AppSnipActivity AppSnipAgent; do
+for helper in AppSnipUSB AppSnipRemove AppSnipAgent; do
   codesign --force --sign - --timestamp=none "$contents/Helpers/$helper"
 done
 codesign --force --sign - --timestamp=none "$app"
 plutil -lint "$contents/Info.plist"
-codesign --verify --strict --deep --verbose=2 "$app"
+./scripts/verify-app.sh "$app"
 echo "Built $app"

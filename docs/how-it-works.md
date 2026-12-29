@@ -1,16 +1,15 @@
 # How AppSnip works
 
-AppSnip is a SwiftUI app with small helper programs inside it. The app starts its scanner, remover and activity reader only when it needs them and talks to each through a private pipe.
+AppSnip is a SwiftUI app with small helper programs inside it. The app starts its scanner and remover only when it needs them and talks to each through a private pipe.
 
 | Part | What it does |
 |---|---|
 | [AppSnip](../native/Sources/AppSnip/) | Interface, choices, confirmation and history |
 | [USB scanner](../src/bin/appsnip-usb.rs) | Reads the app list, sizes and icons. It contains no deletion code |
 | [Remover](../src/bin/appsnip-remove.rs) | Deletes one approved app, then checks the result |
-| [Activity reader](../src/bin/appsnip-activity.rs) | Summarizes synced Screen Time records for optional usage insights |
 | [Agent helper](../native/Sources/AppSnipAgent/main.swift) | Lets an AI agent you allow see your app list and suggest apps. It can't delete |
 
-The scanner and the remover share the [code that verifies the phone](../src/usb.rs). They use the open-source [`idevice`](https://github.com/jkcoxson/idevice) library and the trust your Mac already has. They never pair a phone.
+The scanner and the remover share the [code that verifies the phone](../src/usb.rs). Both are written in Rust to use the open-source [`idevice`](https://github.com/jkcoxson/idevice) library, which handles the encrypted connection. Everything else is Swift. They use the trust your Mac already has. They never pair a phone.
 
 ## Scanning
 
@@ -21,8 +20,8 @@ AppSnip warns about apps whose name or ID suggests money, sign-in, health, messa
 | Label | Can it be deleted? |
 |---|---|
 | **Sensitive** or **Check access** | Yes, after one extra confirmation |
-| **Protected** | No. You kept it, or iOS reports it as managed, restricted or not fully installed |
-| Listed under **System & Other** | No. It's built in, or iOS didn't identify it as a user app |
+| **Protected** | No. You kept it, or iOS reports it as restricted or not fully installed |
+| Listed under **System & Other** | No. It's built in or managed, or iOS didn't identify it as a user app |
 
 An app must also have a name, version, build and size to be deleted.
 
@@ -44,7 +43,7 @@ If AppSnip stops early, the remaining apps stay in your list, but deleting them 
 
 ## Usage insights
 
-Usage insights are optional. If your iPhone shares Screen Time across devices, your Mac may already hold a synced copy. After you confirm which iPhone it belongs to, AppSnip counts the days each app was opened in the last 30 days. macOS may ask you to allow access to one folder. AppSnip never needs Full Disk Access.
+Usage insights are optional. If your iPhone shares Screen Time across devices, your Mac may already hold a synced copy. After you confirm which iPhone it belongs to, AppSnip [counts the days](../native/Sources/AppSnip/ActivityTally.swift) each app was opened in the last 30 days. macOS may ask you to allow access to one folder. AppSnip never needs Full Disk Access.
 
 An app with no recorded activity may still have been used. The sync can be incomplete.
 
@@ -58,6 +57,14 @@ AppSnip has no analytics and makes no internet connections. If you [connect an A
 | Deletion history, including app names and the iPhone's name | `~/Library/Application Support/com.shadowdog.appsnip/removals.json`. Clear it in **History** |
 | Apps you always keep | Keychain, as keyed fingerprints rather than names |
 | Remembered iPhone for usage insights | Keychain, only if you turn it on. Remove it in **Privacy** |
+
+## How it's tested
+
+Every build runs the full test suite, including [end-to-end tests](../native/Tests/AppSnipTests/EndToEndTests.swift). They run the app's logic with the scanner and remover against a [pretend iPhone](../examples/fake-phone.rs) that speaks the same protocol as a real one, including pairing and encryption. The tests cover complete deletions, refusals, a cable pulled halfway, a different or locked iPhone, apps that change after the scan and phones with hundreds of apps.
+
+The helpers in these tests are separate builds that can connect only to the pretend iPhone. The [package check](../scripts/verify-app.sh) rejects an app that contains one.
+
+These tests can't show how a particular iPhone or iOS version behaves. That still needs a real device.
 
 ## Known limits
 

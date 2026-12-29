@@ -4,7 +4,7 @@
 
 Delete an owner-approved list of apps from a connected iPhone and report only what fresh scans show.
 
-Regression evidence: [helper tests](../../../src/bin/appsnip-remove.rs) and [app tests](../../../native/Tests/AppSnipTests/RemovalTests.swift).
+Regression evidence: [helper tests](../../../src/bin/appsnip-remove.rs), [app tests](../../../native/Tests/AppSnipTests/RemovalTests.swift) and [end-to-end tests](../../../native/Tests/AppSnipTests/EndToEndTests.swift).
 
 ## Requirements
 

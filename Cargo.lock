@@ -16,6 +16,7 @@ dependencies = [
  "idevice",
  "plist",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",

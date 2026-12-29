@@ -4,7 +4,7 @@
 
 Add optional, local evidence of app use to a USB scan without treating missing evidence as inactivity.
 
-Regression evidence: [setup tests](../../../native/Tests/AppSnipTests/UsageSetupTests.swift), [activity parser tests](../../../src/bin/appsnip-activity.rs) and [layout tests](../../../native/Tests/AppSnipTests/RenderingTests.swift). These use fictional stores, not real permission grants.
+Regression evidence: [setup tests](../../../native/Tests/AppSnipTests/UsageSetupTests.swift), [activity tests](../../../native/Tests/AppSnipTests/ActivityTallyTests.swift) and [layout tests](../../../native/Tests/AppSnipTests/RenderingTests.swift). These use fictional stores, not real permission grants.
 
 ## Requirements
 

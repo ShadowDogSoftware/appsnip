@@ -79,11 +79,12 @@ enum AppRemover {
       + Data(app.id.utf8)
   }
 
-  static func remove(_ request: Data) -> RemovalResult {
+  static func remove(_ request: Data, helpers: URL = HelperTool.directory) -> RemovalResult {
     do {
       return decode(
         try HelperTool.run(
-          "AppSnipRemove", argument: "--approved", request: request, limit: 65536, timeout: 240))
+          "AppSnipRemove", in: helpers, argument: "--approved", request: request, limit: 65536,
+          timeout: 240))
     } catch {
       return .notSent(error as? ScanError ?? .unavailable)
     }

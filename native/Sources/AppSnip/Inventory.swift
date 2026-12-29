@@ -134,7 +134,7 @@ struct PhoneApp: Identifiable, Hashable {
   var canSelect: Bool { removalBlocker == nil }
 }
 
-struct ActivitySummary: Codable, Equatable {
+struct ActivitySummary: Equatable {
   var asOfUtcDay: Int?
   let indexedDays: Int
   let windowDays: Int

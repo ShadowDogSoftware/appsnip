@@ -4,7 +4,7 @@
 
 Read one trusted iPhone without changing it, and compare consecutive scans without confusing devices.
 
-Regression evidence: [USB helper tests](../../../src/bin/appsnip-usb.rs), [workflow tests](../../../native/Tests/AppSnipTests/WorkflowTests.swift) and [decoder tests](../../../native/Tests/AppSnipTests/InventoryReaderTests.swift).
+Regression evidence: [end-to-end tests](../../../native/Tests/AppSnipTests/EndToEndTests.swift), [USB helper tests](../../../src/bin/appsnip-usb.rs), [workflow tests](../../../native/Tests/AppSnipTests/WorkflowTests.swift) and [decoder tests](../../../native/Tests/AppSnipTests/InventoryReaderTests.swift).
 
 ## Requirements
 

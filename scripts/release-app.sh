@@ -37,13 +37,12 @@ if [[ -e $output ]]; then
   exit 1
 fi
 
-./scripts/check.sh
 ./scripts/build-app.sh
-for helper in AppSnipUSB AppSnipRemove AppSnipActivity AppSnipAgent; do
+for helper in AppSnipUSB AppSnipRemove AppSnipAgent; do
   codesign --force --options runtime $timestamp --sign "$identity" "$app/Contents/Helpers/$helper"
 done
 codesign --force --options runtime $timestamp --sign "$identity" "$app"
-codesign --verify --strict --deep "$app"
+./scripts/verify-app.sh "$app" --launch
 
 staging=$(mktemp -d)
 trap 'rm -r "$staging"' EXIT

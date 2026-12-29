@@ -7,11 +7,14 @@ enum HelperTool {
     let reason: Process.TerminationReason
   }
 
+  static let directory = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")
+
   // Throws only if the helper never started. After that, callers get whatever it reported.
   static func run(
-    _ name: String, argument: String, request: Data, limit: Int, timeout seconds: Double
+    _ name: String, in directory: URL, argument: String, request: Data, limit: Int,
+    timeout seconds: Double
   ) throws -> Output {
-    let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/\(name)")
+    let helper = directory.appendingPathComponent(name)
     guard FileManager.default.isExecutableFile(atPath: helper.path) else {
       throw ScanError.missingHelper
     }
@@ -53,9 +56,10 @@ enum HelperTool {
 }
 
 enum USBReader {
-  static func scan(_ request: Data) throws -> Inventory {
+  static func scan(_ request: Data, helpers: URL = HelperTool.directory) throws -> Inventory {
     let output = try HelperTool.run(
-      "AppSnipUSB", argument: "--read-only", request: request, limit: InventoryReader.limit,
+      "AppSnipUSB", in: helpers, argument: "--read-only", request: request,
+      limit: InventoryReader.limit,
       timeout: 40)
     return try decode(output.bytes, status: output.status, reason: output.reason)
   }

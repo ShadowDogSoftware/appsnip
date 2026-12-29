@@ -26,7 +26,7 @@ enum UsageIssue: Error, Equatable {
   case savedConnection
   case permission(UsageFolder)
   case missingActivityFolder
-  case unavailable, waiting, ambiguous, mismatch, changing, unsupported, noMatches, timeout
+  case unavailable, waiting, ambiguous, mismatch, changing, unsupported, noMatches
 
   var message: String {
     switch self {
@@ -47,7 +47,6 @@ enum UsageIssue: Error, Equatable {
     case .unsupported:
       "AppSnip couldn’t verify this activity format. Storage analysis is still available."
     case .noMatches: "No matching app activity was found for this scan. Usage remains unknown."
-    case .timeout: "The activity check took too long. Try again later."
     }
   }
 }
@@ -59,8 +58,8 @@ struct UsagePeer: Equatable {
   let matchedBuild: Bool
 }
 
-struct UsageResult: Decodable {
-  struct Focus: Decodable {
+struct UsageResult {
+  struct Focus: Equatable {
     let days: Int
     let daysAgo: Int
   }
@@ -102,15 +101,8 @@ struct UsageReader: UsageReading {
   static let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
     "Library", isDirectory: true)
   let libraryURL: URL
-  let helper: URL
 
-  init(
-    library: URL = UsageReader.library,
-    helper: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/AppSnipActivity")
-  ) {
-    self.libraryURL = library
-    self.helper = helper
-  }
+  init(library: URL = UsageReader.library) { libraryURL = library }
 
   private struct Stamp: Equatable {
     let device: dev_t
@@ -313,35 +305,7 @@ struct UsageReader: UsageReading {
   }
 
   private func summarize(_ files: [URL], ids: [String]) throws -> UsageResult {
-    try Task.checkCancellation()
-    let task = Process()
-    let input = Pipe()
-    let output = Pipe()
-    task.executableURL = helper
-    task.arguments = ["--summarize-stdin"]
-    task.environment = [:]
-    task.standardInput = input
-    task.standardOutput = output
-    task.standardError = FileHandle.nullDevice
-    try task.run()
-    let writer = input.fileHandleForWriting
-    let timer = DispatchWorkItem { if task.isRunning { task.terminate() } }
-    DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: timer)
-    defer {
-      timer.cancel()
-      if task.isRunning { task.terminate() }
-      try? writer.close()
-      try? output.fileHandleForReading.close()
-    }
-    guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else { throw UsageIssue.unsupported }
-    func writeLength(_ length: Int) throws {
-      var size = UInt32(length).littleEndian
-      try withUnsafeBytes(of: &size) { try writer.write(contentsOf: $0) }
-    }
-    let names = try JSONEncoder().encode(ids)
-    try writeLength(names.count)
-    try writer.write(contentsOf: names)
-    try writeLength(files.count)
+    var tally = try ActivityTally(ids: ids)
     var budget = 128 * 1024 * 1024
     for file in files {
       try Task.checkCancellation()
@@ -356,19 +320,8 @@ struct UsageReader: UsageReading {
       guard let data = try handle.read(upToCount: Int(before.size)), data.count == before.size,
         try stamp(file, .activity) == before
       else { throw UsageIssue.changing }
-      try writeLength(data.count)
-      try writer.write(contentsOf: data)
+      try tally.add([UInt8](data))
     }
-    try writer.close()
-    var data = Data()
-    while let chunk = try output.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty {
-      guard data.count + chunk.count <= 512 * 1024 else { throw UsageIssue.unsupported }
-      data.append(chunk)
-    }
-    task.waitUntilExit()
-    if task.terminationReason == .uncaughtSignal { throw UsageIssue.timeout }
-    if task.terminationStatus == 20 { throw UsageIssue.noMatches }
-    guard task.terminationStatus == 0 else { throw UsageIssue.unsupported }
-    return try JSONDecoder().decode(UsageResult.self, from: data)
+    return try tally.result()
   }
 }

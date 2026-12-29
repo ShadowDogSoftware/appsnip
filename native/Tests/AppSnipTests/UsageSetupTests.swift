@@ -89,16 +89,6 @@ final class UsageSetupTests: XCTestCase {
     XCTAssertTrue(model.apps.allSatisfy { $0.activeDays == nil && $0.isProtected })
   }
 
-  private func readerWithHelper(_ root: URL) throws -> UsageReader {
-    let helper = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-      .appendingPathComponent("target/release/appsnip-activity")
-    let executable = try XCTUnwrap(
-      FileManager.default.isExecutableFile(atPath: helper.path) ? helper : nil,
-      "Missing activity helper. Run ./scripts/check.sh from the project root.")
-    return UsageReader(library: root, helper: executable)
-  }
-
   private func fixture() throws -> URL {
     // Foundation can present /private/var as /var, a symlink rejected by O_NOFOLLOW_ANY.
     let path = try XCTUnwrap(realpath(FileManager.default.temporaryDirectory.path, nil))
@@ -281,7 +271,7 @@ final class UsageSetupTests: XCTestCase {
     let root = try fixture()
     defer { try? FileManager.default.removeItem(at: root) }
     try prepare(root)
-    let service = try readerWithHelper(root)
+    let service = UsageReader(library: root)
     let dir = UsageFolder.activity.url(in: root).appendingPathComponent("phone-1")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
     try segment().write(to: dir.appendingPathComponent("123"))
@@ -370,7 +360,7 @@ final class UsageSetupTests: XCTestCase {
     let store = MemoryStore()
     store.locked = true
     let model = AppModel(
-      readUSB: { _ in scan }, reader: try readerWithHelper(root), connectionStore: store)
+      readUSB: { _ in scan }, reader: UsageReader(library: root), connectionStore: store)
     model.scanUSB()
     try await settle(model)
     model.startUsage()
@@ -449,7 +439,7 @@ final class UsageSetupTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: root) }
     try prepare(root)
     let scan = try fakeUSB()
-    let service = try readerWithHelper(root)
+    let service = UsageReader(library: root)
     let store = MemoryStore()
     let model = AppModel(readUSB: { _ in scan }, reader: service, connectionStore: store)
     model.scanUSB()

@@ -49,6 +49,7 @@ impl ScanFailure {
             IdeviceError::Socket(e) if e.kind() == std::io::ErrorKind::TimedOut => Self::Timeout,
             IdeviceError::Timeout => Self::Timeout,
             IdeviceError::DeviceLocked => Self::Locked,
+            IdeviceError::UnknownErrorType(e) if e.starts_with("PasswordProtected") => Self::Locked,
             IdeviceError::InvalidHostID => Self::Trust,
             IdeviceError::DeviceNotFound => Self::NoDevice,
             _ => self,
@@ -349,9 +350,21 @@ pub struct Phone {
     pub available: Option<u64>,
 }
 
+#[cfg(not(feature = "fake-phone"))]
+fn service() -> Result<UsbmuxdAddr> {
+    Ok(UsbmuxdAddr::UnixSocket("/var/run/usbmuxd".into()))
+}
+
+/// Test builds have no other address, so they can never reach a real iPhone.
+#[cfg(feature = "fake-phone")]
+fn service() -> Result<UsbmuxdAddr> {
+    let path = std::env::var("APPSNIP_FAKE_PHONE").map_err(|_| Invalid)?;
+    Ok(UsbmuxdAddr::UnixSocket(path))
+}
+
 impl Phone {
     pub async fn connect() -> Result<Self> {
-        let socket = UsbmuxdAddr::UnixSocket("/var/run/usbmuxd".into());
+        let socket = service()?;
         let mut mux = socket
             .connect(1)
             .await

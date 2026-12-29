@@ -8,16 +8,16 @@ You need a recent Xcode and Rust 1.100.1 with `rustfmt` and `clippy`. Run `cargo
 
 | Command | What it does |
 |---|---|
-| `./scripts/check.sh` | Checks formatting and lint, and runs all tests |
-| `./scripts/build-app.sh` | Builds `dist/AppSnip.app` for this Mac |
+| `./scripts/check.sh` | Checks formatting and lint, and runs all tests, including the [end-to-end tests](./docs/how-it-works.md#how-its-tested) |
+| `./scripts/build-app.sh` | Runs the checks, then builds `dist/AppSnip.app` for this Mac. Add `--fast` to skip the checks |
 | `swift run --package-path native AppSnip --demo` | Opens the demo without packaging |
 
-To save pictures of the main screens, set `APPSNIP_RENDER_DEMO` to an existing empty folder and run `swift test --package-path native`.
+To save pictures of the main screens, set `APPSNIP_RENDER_DEMO` to an existing empty folder and run `swift test --package-path native` after `./scripts/check.sh`.
 
 ## Rules
 
 - **Never test with a real iPhone's data.** Use made-up apps, such as `example.puzzle`. Don't put app lists, device names, identifiers or crash logs from a real phone in code, issues or pull requests.
-- **Don't run the remover by hand.** Tests use scripted replies.
+- **Don't run the remover by hand.** Tests use the [pretend iPhone](./examples/fake-phone.rs). If iOS does something it doesn't, teach it that behavior first.
 - **Keep the scanner read-only.** Deletion code belongs only in the remover.
 - **If in doubt, don't delete.** Missing or changed information must stop a deletion, and an unconfirmed result must never be shown as deleted. Add a test for any change to these checks.
 - **Agents only suggest.** Never give them a way to approve, authenticate or delete.

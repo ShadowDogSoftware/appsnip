@@ -8,7 +8,7 @@ AppSnip is a free, open-source Mac app. It works over a USB cable, with no accou
 
 ## Download
 
-The first signed download is coming soon to [Releases](https://github.com/ShadowDogSoftware/appsnip/releases). Until then, you can [build it yourself](#build-it-yourself).
+Get the latest version from [Releases](https://github.com/ShadowDogSoftware/appsnip/releases/latest), open the disk image and drag AppSnip to Applications. It's signed by Shadow Dog Software LLC and checked by Apple.
 
 You need a Mac with Apple silicon, macOS 14 or later, and an iPhone that already trusts your Mac.
 
@@ -49,6 +49,8 @@ cargo +1.100.1 fetch --locked
 ./scripts/build-app.sh
 open dist/AppSnip.app
 ```
+
+The build runs all the tests first, so it takes a few minutes.
 
 ## More
 
