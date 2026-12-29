@@ -32,7 +32,7 @@ To look around without a phone, choose **Start demo**. It uses made-up apps.
 - **Check for work or school apps** in Settings → General → VPN & Device Management. iOS doesn't always tell AppSnip that an app is managed.
 - **Use Keep for apps you never want to delete.** AppSnip also won't delete built-in apps or apps iOS reports as managed or restricted.
 
-AppSnip uses an iPhone interface that Apple doesn't document, so an iOS update could break it. So far, deletion has been tested on one iPhone 13 Pro. AppSnip comes with no warranty.
+AppSnip uses an iPhone interface that Apple doesn't document, so an iOS update could break it. So far, deletion has been tested on an iPhone 13 Pro and an iPhone 16 Pro. AppSnip comes with no warranty.
 
 ## Privacy
 
