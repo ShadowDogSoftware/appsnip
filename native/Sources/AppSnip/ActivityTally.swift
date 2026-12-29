@@ -2,7 +2,7 @@ import Foundation
 import zlib
 
 // Counts the days each scanned app was opened, from synced Screen Time files. The format is
-// undocumented, so anything unexpected rejects the whole check. No event is kept: each app
+// undocumented, so anything unexpected rejects the whole file. No event is kept: each app
 // has one bit per UTC day, and apps outside the scan are only counted.
 struct ActivityTally {
   static let window = 30
@@ -26,9 +26,16 @@ struct ActivityTally {
     else { throw UsageIssue.unsupported }
   }
 
+  // Counts a whole file or nothing.
+  mutating func add(_ file: [UInt8]) throws {
+    var next = self
+    try next.read(file)
+    self = next
+  }
+
   // A file has a 32-byte header, padded records, then a 16-byte entry per record. Deleted
   // records still mark where the next one starts, but don't count as activity.
-  mutating func add(_ file: [UInt8]) throws {
+  private mutating func read(_ file: [UInt8]) throws {
     guard file.count >= 32, file.starts(with: Array("SEGB".utf8)),
       let count = file[4...].number(UInt32.self), count <= 1_000_000,
       32 + 16 * Int(count) <= file.count
@@ -46,8 +53,9 @@ struct ActivityTally {
       else { throw UsageIssue.unsupported }
       guard state == 1 else { continue }
       let time = Double(bitPattern: bits)
-      guard time > 0, time <= now else { throw UsageIssue.unsupported }
-      indexed.insert(Int(time / Self.day))
+      guard time.isFinite, time > 0 else { throw UsageIssue.unsupported }
+      // The phone may have just synced something newer than the start of this check.
+      if time <= now { indexed.insert(Int(time / Self.day)) }
     }
     var start = 0
     for (end, written) in records.sorted(by: { $0.key < $1.key }) {
@@ -78,14 +86,14 @@ struct ActivityTally {
     if days[event.id] == nil { unmatched += 1 } else { days[event.id]! |= 1 << age }
   }
 
-  func result() throws -> UsageResult {
+  func result(damaged: Int = 0) throws -> UsageResult {
     let all = days.values.reduce(0, |)
     guard all != 0 else { throw UsageIssue.noMatches }
     return UsageResult(
       summary: ActivitySummary(
         asOfUtcDay: today, indexedDays: indexed.filter { today - $0 < Self.window }.count,
         windowDays: Self.window, matchedDays: all.nonzeroBitCount,
-        observedApps: days.values.filter { $0 != 0 }.count, skippedRecords: skipped,
+        observedApps: days.values.filter { $0 != 0 }.count, skippedRecords: skipped + damaged,
         unmatchedGains: unmatched),
       focus: ids.map { id in
         guard let mask = days[ArraySlice(id.utf8)], mask != 0 else { return nil }

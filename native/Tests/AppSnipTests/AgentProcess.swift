@@ -24,6 +24,8 @@ final class AgentProcess: @unchecked Sendable {
     _ = try send("initialize", ["clientInfo": ["name": name, "version": "1"]])
   }
 
+  var pid: pid_t { process.processIdentifier }
+
   deinit { process.terminate() }
 
   private func send(_ method: String, _ params: [String: Any]) throws -> [String: Any] {

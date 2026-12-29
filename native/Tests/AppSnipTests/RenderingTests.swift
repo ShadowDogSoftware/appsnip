@@ -6,9 +6,11 @@ import XCTest
 
 final class RenderingTests: XCTestCase {
   private struct MockUsage: UsageReading {
-    func match(_ phone: PhoneHints, saved: UsageConnection?) throws -> UsagePeer {
-      UsagePeer(id: "sample", link: "sample-link", matchedName: false, matchedBuild: true)
-    }
+    var peers = [
+      UsagePeer(
+        id: "sample", link: "sample-link", name: "Test phone", model: .matches, build: .matches)
+    ]
+    func candidates(_ phone: PhoneHints, saved: UsageConnection?) throws -> [UsagePeer] { peers }
 
     func collect(_ phone: PhoneHints, peer: UsagePeer, ids: [String], saved: UsageConnection?)
       throws -> UsageResult
@@ -116,6 +118,26 @@ final class RenderingTests: XCTestCase {
     model.page = .privacy
     try await render(
       RootView(model: model), size: NSSize(width: 910, height: 600), name: "usage-privacy")
+    let choice = AppModel(
+      readUSB: { _ in try storageReviewFixture() },
+      reader: MockUsage(peers: [
+        UsagePeer(
+          id: "a", link: "a", name: "My iPhone", model: .matches, nameMatch: .matches,
+          build: .differs, lastSynced: Date(timeIntervalSince1970: 1_798_500_000)),
+        UsagePeer(
+          id: "b", link: "", name: nil, lastSynced: Date(timeIntervalSince1970: 1_760_000_000)),
+      ]))
+    choice.scanUSB()
+    for _ in 0..<100 where choice.busy { try await Task.sleep(for: .milliseconds(10)) }
+    choice.startUsage()
+    choice.checkUsage()
+    for _ in 0..<100 where choice.usageStep == .checking {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    guard case .choose = choice.usageStep else { return XCTFail("Expected a choice") }
+    try await render(
+      UsageSetupView(model: choice).background(Color(nsColor: .windowBackgroundColor)),
+      size: NSSize(width: 530, height: 520), name: "usage-choose")
     model.startUsage()
     for name in ["usage-setup", "usage-match", "usage-permission"] {
       if name == "usage-match" { model.checkUsage() }

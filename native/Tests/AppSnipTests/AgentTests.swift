@@ -6,9 +6,10 @@ import XCTest
 
 final class AgentTests: XCTestCase {
   @MainActor
-  private func scanned(_ remove: @escaping @Sendable (Data) -> RemovalResult = { _ in .sent(nil) })
-    async throws -> AppModel
-  {
+  private func scanned(
+    host: @escaping (pid_t) -> AgentHost? = { _ in nil },
+    remove: @escaping @Sendable (Data) -> RemovalResult = { _ in .sent(nil) }
+  ) async throws -> AppModel {
     let rows: [[String: Any]] = [
       ("Tiny Racer", nil, "User"), ("Sample Bank", "Sensitive category signal", "User"),
       ("Office Tools", "Work or managed", "User"), ("System Thing", nil, "System"),
@@ -31,10 +32,24 @@ final class AgentTests: XCTestCase {
       authorizeRemoval: { _ in
         XCTFail("An agent can’t start authentication")
         return .denied
-      }, removeApp: remove)
+      }, removeApp: remove, findAgentHost: host)
     model.scanUSB()
     for _ in 0..<200 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
     return model
+  }
+
+  // Makes a request that needs permission, then answers it as the owner would.
+  @MainActor
+  private func ask(_ agent: AgentProcess, _ tool: String, in model: AppModel, allow: Bool)
+    async throws -> (AgentBridge.Client, AgentProcess.Reply)
+  {
+    async let reply = agent.call(tool)
+    for _ in 0..<500 where model.agentRequest == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    let client = try XCTUnwrap(model.agentRequest)
+    model.answerAgent(client, allow: allow)
+    return (client, try await reply)
   }
 
   @MainActor
@@ -46,15 +61,9 @@ final class AgentTests: XCTestCase {
     XCTAssertNil(model.agentRequest)
     model.setAgentEnabled(true)
     defer { model.setAgentEnabled(false) }
-    for tool in ["get_summary", "list_apps"] {
-      let waiting = try await agent.call(tool)
-      XCTAssertEqual(waiting.error, "permission_needed")
-      XCTAssertFalse(waiting.text.contains("Tiny Racer"))
-    }
-    let client = try XCTUnwrap(model.agentRequest)
+    // One click: the request waits for the answer instead of failing.
+    let (client, list) = try await ask(agent, "list_apps", in: model, allow: true)
     XCTAssertEqual(client.name, "HelperbOneb", "The name can’t carry markup or line breaks.")
-    model.answerAgent(client, allow: true)
-    let list = try await agent.call("list_apps")
     XCTAssertEqual(
       Set(list.apps.compactMap { $0["name"] as? String }), ["Tiny Racer", "Sample Bank"])
     XCTAssertNotNil(list.apps.first { $0["name"] as? String == "Sample Bank" }?["warnings"])
@@ -64,33 +73,62 @@ final class AgentTests: XCTestCase {
     XCTAssertNil(list.apps.first?["daysUsedOfLast30"], "Unknown use is left out, not zero.")
 
     let other = try AgentProcess(name: "Other")
-    let second = try await other.call("list_apps")
-    XCTAssertEqual(second.error, "permission_needed")
-    model.answerAgent(try XCTUnwrap(model.agentRequest), allow: false)
-    let denied = try await other.call("suggest_apps", references: list.references)
-    XCTAssertEqual(denied.error, "denied")
+    let (_, refused) = try await ask(other, "list_apps", in: model, allow: false)
+    XCTAssertEqual(refused.error, "denied")
+    XCTAssertFalse(refused.text.contains("Tiny Racer"))
+    let again = try await other.call("suggest_apps", references: list.references)
+    XCTAssertEqual(again.error, "denied")
     XCTAssertNil(model.agentRequest, "A refused agent can’t keep asking.")
     XCTAssertFalse(model.agentDraft)
 
     model.setAgentEnabled(false)
     model.setAgentEnabled(true)
-    let again = try await agent.call("list_apps")
-    XCTAssertEqual(again.error, "permission_needed", "Turning access off ends every permission.")
+    XCTAssertTrue(model.allowedAgents.isEmpty)
+    let (_, restarted) = try await ask(agent, "get_summary", in: model, allow: true)
+    XCTAssertNil(restarted.error, "Turning access off ends every permission.")
     model.disconnect()
     XCTAssertFalse(model.agentEnabled)
   }
 
   @MainActor
+  func testOneAnswerCoversEveryHelperFromTheSameApp() async throws {
+    // Some agents run the helper again for each request.
+    var app = AgentHost(id: "100-1", name: "Some Agent")
+    let model = try await scanned(host: { _ in app })
+    model.setAgentEnabled(true)
+    defer { model.setAgentEnabled(false) }
+    let (client, list) = try await ask(
+      try AgentProcess(name: "one"), "list_apps", in: model, allow: true)
+    XCTAssertEqual(client.name, "Some Agent")
+    let reply = try await AgentProcess(name: "two").call(
+      "suggest_apps", references: list.references)
+    XCTAssertNil(reply.error)
+    XCTAssertNil(model.agentRequest)
+    XCTAssertEqual(model.allowedAgents.count, 1)
+    app = AgentHost(id: "200-1", name: "Another App")
+    let (second, _) = try await ask(
+      try AgentProcess(name: "one"), "list_apps", in: model, allow: false)
+    XCTAssertEqual(second.name, "Another App", "Another app has to ask.")
+  }
+
+  func testFindsTheAppBehindAHelper() throws {
+    XCTAssertNil(AgentHost.find(getpid()), "Only a helper can ask.")
+    XCTAssertNil(AgentHost.find(1))
+    let (one, two) = (try AgentProcess(name: "one"), try AgentProcess(name: "two"))
+    // Both come from whichever app is running these tests, if any.
+    XCTAssertEqual(AgentHost.find(one.pid), AgentHost.find(two.pid))
+  }
+
+  @MainActor
   func testSuggestionsOnlyShowAListToTheOwner() async throws {
-    let model = try await scanned { _ in
+    let model = try await scanned(remove: { _ in
       XCTFail("An agent can’t delete")
       return .sent(nil)
-    }
+    })
     model.setAgentEnabled(true)
     defer { model.setAgentEnabled(false) }
     let agent = try AgentProcess(name: "Helper")
-    _ = try await agent.call("get_summary")
-    model.answerAgent(try XCTUnwrap(model.agentRequest), allow: true)
+    _ = try await ask(agent, "get_summary", in: model, allow: true)
     let refs = try await agent.call("list_apps").references
     for bad in [[refs[0], refs[0]], ["example.tiny-racer"], [refs[0], "unknown"], []] {
       let reply = try await agent.call("suggest_apps", references: bad)

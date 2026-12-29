@@ -105,6 +105,24 @@ struct UsageSetupView: View {
         )
       case .checking:
         ProgressView("Matching this scan with synced device information…")
+      case .choose(let peers):
+        Text("Which one is \(model.deviceName)?").font(.title2.bold())
+        Text("This Mac’s Screen Time has activity from more than one device that could be it.")
+        ForEach(peers) { peer in
+          Card(inset: 14) {
+            HStack(spacing: 14) {
+              VStack(alignment: .leading, spacing: 4) {
+                Text(peer.label).font(.headline)
+                Text(peer.summary).font(.callout).foregroundStyle(.secondary)
+              }
+              Spacer()
+              Button("Choose") { model.chooseUsage(peer) }
+                .accessibilityLabel("Choose \(peer.label), \(peer.summary)")
+            }
+          }
+        }
+        Text("Not sure? The phone you use every day should have synced most recently.")
+          .font(.callout).foregroundStyle(.secondary)
       case .confirm(let peer):
         Text("Is this the same iPhone?").font(.title2.bold())
         Text("Compare this scan with Mac Screen Time. A model match isn’t unique.")
@@ -117,10 +135,12 @@ struct UsageSetupView: View {
             }
           }
           VStack(alignment: .leading, spacing: 5) {
-            LabeledContent("Model in Screen Time", value: "Matches")
-            LabeledContent("Software build", value: peer.matchedBuild ? "Matches" : "Unavailable")
+            LabeledContent("Name in Screen Time", value: peer.label)
+            LabeledContent("Model", value: peer.model.label)
             LabeledContent(
-              "Name in Screen Time", value: peer.matchedName ? "Matches" : "Unavailable")
+              "iOS version",
+              value: peer.build == .differs
+                ? "Different · may not have synced yet" : peer.build.label)
           }
         }
         Text(
@@ -184,6 +204,31 @@ struct UsageSetupView: View {
         Text(title).font(.headline)
         Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
+    }
+  }
+}
+
+extension UsagePeer {
+  var label: String { name ?? "Unnamed device" }
+
+  var summary: String {
+    var parts = [String]()
+    if nameMatch == .matches { parts.append("Same name") }
+    parts.append(model == .matches ? "Same model" : "Model unknown")
+    if build == .matches { parts.append("Same iOS version") }
+    if let lastSynced {
+      parts.append("Last synced \(lastSynced.formatted(date: .abbreviated, time: .omitted))")
+    }
+    return parts.joined(separator: " · ")
+  }
+}
+
+extension UsagePeer.Evidence {
+  var label: String {
+    switch self {
+    case .matches: "Matches"
+    case .differs: "Different"
+    case .unknown: "Unavailable"
     }
   }
 }

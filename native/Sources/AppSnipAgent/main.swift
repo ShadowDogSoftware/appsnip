@@ -25,18 +25,7 @@ let tools = [
 let session = (0..<2).map { _ in UUID().uuidString }.joined()
 var client = ""
 
-func call(_ name: String, arguments: [String: Any]) -> [String: Any]? {
-  guard let index = tools.firstIndex(where: { $0.name == name }),
-    arguments.keys.allSatisfy({ name == "suggest_apps" && $0 == "references" })
-  else { return nil }
-  var payload = arguments
-  payload["session"] = session
-  payload["client"] = client
-  guard JSONSerialization.isValidJSONObject(payload),
-    let data = try? JSONSerialization.data(withJSONObject: payload), data.count <= 65536
-  else { return nil }
-  var text =
-    #"{"error":"unavailable","message":"Ask the user to open AppSnip, scan their iPhone and turn on Agent Access."}"#
+func ask(_ operation: Int32, _ data: Data) -> String {
   // Turning access off and on replaces the app's port. The first try after that can find
   // nothing or a stale port, so look twice.
   for _ in 0..<2 {
@@ -44,14 +33,36 @@ func call(_ name: String, arguments: [String: Any]) -> [String: Any]? {
     else { continue }
     var reply: Unmanaged<CFData>?
     let status = CFMessagePortSendRequest(
-      port, Int32(index + 1), data as CFData, 2, 5, CFRunLoopMode.defaultMode.rawValue, &reply)
+      port, operation, data as CFData, 2, 5, CFRunLoopMode.defaultMode.rawValue, &reply)
     if status == kCFMessagePortSuccess, let reply,
       let answer = String(data: reply.takeRetainedValue() as Data, encoding: .utf8)
     {
-      text = answer
+      return answer
     }
     guard status == kCFMessagePortIsInvalid || status == kCFMessagePortTransportError else { break }
     CFMessagePortInvalidate(port)
+  }
+  return
+    #"{"error":"unavailable","message":"Ask the user to open AppSnip, scan their iPhone and turn on Agent Access. If they already have, this helper may be blocked by a sandbox: it should be set up as an MCP server, not run as a shell command."}"#
+}
+
+func call(_ name: String, arguments: [String: Any]) -> [String: Any]? {
+  guard let index = tools.firstIndex(where: { $0.name == name }),
+    arguments.keys.allSatisfy({ name == "suggest_apps" && $0 == "references" })
+  else { return nil }
+  var payload = arguments
+  payload["session"] = session
+  payload["client"] = client
+  payload["pid"] = getpid()
+  guard JSONSerialization.isValidJSONObject(payload),
+    let data = try? JSONSerialization.data(withJSONObject: payload), data.count <= 65536
+  else { return nil }
+  // Clients usually give a tool a minute, so leave time to answer.
+  let deadline = Date().addingTimeInterval(45)
+  var text = ask(Int32(index + 1), data)
+  while text.contains(#""error":"permission_needed""#), Date() < deadline {
+    Thread.sleep(forTimeInterval: 0.5)
+    text = ask(Int32(index + 1), data)
   }
   return ["content": [["type": "text", "text": text]], "isError": text.contains("\"error\":")]
 }

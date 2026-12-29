@@ -8,21 +8,26 @@ Regression evidence: [agent tests](../../../native/Tests/AppSnipTests/AgentTests
 
 ## Requirements
 
-### Requirement: Permission for each agent
+### Requirement: Permission for each app that runs agents
 
-Agent access MUST be off by default and available only for a current scan or the demo. For a real iPhone, AppSnip MUST ask the owner before an agent receives any data. Permission SHALL cover one running agent and end when access is turned off, a new scan starts, the iPhone is disconnected or AppSnip quits.
+Agent access MUST be off by default and available only for a current scan or the demo. For a real iPhone, AppSnip MUST ask the owner before an agent receives any data. Permission SHALL cover agents started from one running app, or one running agent if no app can be identified. It SHALL end when access is turned off, a new scan starts, the iPhone is disconnected or AppSnip quits.
 
 #### Scenario: First request
 - **WHEN** an agent without permission asks for anything about a real iPhone
-- **THEN** AppSnip shows who is asking and what would be shared, and the agent receives no app data
+- **THEN** AppSnip names the app it runs in and says what would be shared
+- **AND** the request waits for the owner's answer, up to 45 seconds, without returning app data
 
-#### Scenario: Another agent or a restart
-- **WHEN** a different agent connects, or access is turned off and on again
+#### Scenario: Several helpers from one app
+- **WHEN** an allowed app starts another helper
+- **THEN** the owner isn't asked again
+
+#### Scenario: Another app or a restart
+- **WHEN** an agent in a different app connects, or access is turned off and on again
 - **THEN** earlier permission doesn't apply
 
 #### Scenario: Permission refused
-- **WHEN** the owner doesn't allow an agent
-- **THEN** it is refused without another prompt
+- **WHEN** the owner doesn't allow an app
+- **THEN** it is refused without another prompt until access is turned off and on
 
 #### Scenario: Demo
 - **WHEN** the demo is open and access is on

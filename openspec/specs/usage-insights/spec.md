@@ -25,12 +25,20 @@ The app SHALL make storage usable without Screen Time, Terminal or automatic per
 
 ### Requirement: Associate the confirmed phone
 
-The reader MUST find one consistent remote peer with matching hardware and a matching name or software build, rejecting conflicts in available fields. Activity requires owner confirmation or a previously confirmed association.
+The reader MUST offer only synced devices that could be the scanned iPhone, and the owner MUST confirm one before activity is read, unless they remembered it earlier. A device known to be another model can't be offered. A different name or iOS version, or an unknown model, SHALL be shown rather than hidden, because syncing can lag.
 
-#### Scenario: Several synced phones
-- **WHEN** exactly one peer matches and the other devices can be excluded
-- **THEN** the owner can confirm the matching phone before activity is read
-- **AND** ambiguous links, conflicting evidence or a changed peer prevent applying activity
+#### Scenario: One possible device
+- **WHEN** only one device could be this iPhone
+- **THEN** the owner sees how it compares and confirms it
+
+#### Scenario: Several possible devices
+- **WHEN** more than one device could be this iPhone
+- **THEN** those with synced activity are listed, best match first, with their name and last sync date
+- **AND** nothing is read until the owner chooses and confirms one
+
+#### Scenario: No possible device
+- **WHEN** every device is another model, or none has synced activity
+- **THEN** AppSnip says which, and storage stays available
 
 #### Scenario: Remembered association
 - **WHEN** the owner opts in to remembering the phone and a read succeeds
@@ -56,23 +64,37 @@ AppSnip SHALL aggregate validated focus gains for exact inventory IDs over 30 UT
 - **THEN** the first app has one observed day and the second has unknown use
 - **AND** losses and unrelated gains do not add observed days to either app
 
-#### Scenario: Insufficient or invalid evidence
-- **WHEN** a segment index or checksum is corrupt, or no matching gains exist
-- **THEN** no positive summary is applied and missing observations do not become zero use
+#### Scenario: Damaged file
+- **WHEN** one activity file can't be verified and others can
+- **THEN** the whole damaged file is skipped and counted, and the rest are used
+- **WHEN** no file can be verified, or no app in the scan has activity
+- **THEN** no summary is applied and missing observations do not become zero use
+
+#### Scenario: Files change during the check
+- **WHEN** macOS updates the synced data while it's being read
+- **THEN** AppSnip tries again a few times before reporting it
 
 ### Requirement: Scope reconnection to the confirmed peer
 
-For the same verified USB phone, remembered usage MUST match the exact saved peer and link before considering device hints. It MUST require a unique current identity, valid model and consistent name or build before and after reading. It SHALL NOT select a substitute.
+For the same verified USB phone, remembered usage MUST match the exact saved peer and link before considering device hints. It MUST require a unique current identity and no conflicting model before and after reading. It SHALL NOT select a substitute.
 
 #### Scenario: Similar phone later appears
 - **GIVEN** an owner-confirmed association for this USB phone
 - **WHEN** another peer with the same hardware and build appears
-- **THEN** the saved association can reconnect while first-time discovery still rejects ambiguous results
+- **THEN** the saved association can reconnect without asking
 
 #### Scenario: Unrelated device has incomplete metadata
 - **WHEN** a different peer has no linked model yet
 - **THEN** the unique saved match can still be checked without reading that other peer's activity
 
 #### Scenario: Saved identity is no longer trustworthy
-- **WHEN** the saved pair is missing, duplicated, conflicting or inconsistent with the phone
+- **WHEN** the saved pair is missing, duplicated or belongs to another model
 - **THEN** the connection remains unavailable and another matching device is never substituted
+
+### Requirement: Reportable problems
+
+Every usage problem SHALL show its own fixed code. A message MUST NOT include device names, identifiers or activity.
+
+#### Scenario: Something goes wrong
+- **WHEN** usage can't be read
+- **THEN** the owner sees what to do and a code they can report

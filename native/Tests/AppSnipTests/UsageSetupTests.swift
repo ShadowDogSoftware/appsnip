@@ -29,7 +29,7 @@ final class UsageSetupTests: XCTestCase {
   }
 
   private struct Denied: UsageReading {
-    func match(_ phone: PhoneHints, saved: UsageConnection?) throws -> UsagePeer {
+    func candidates(_ phone: PhoneHints, saved: UsageConnection?) throws -> [UsagePeer] {
       throw UsageIssue.permission(.sync)
     }
     func collect(_ phone: PhoneHints, peer: UsagePeer, ids: [String], saved: UsageConnection?)
@@ -152,50 +152,160 @@ final class UsageSetupTests: XCTestCase {
       try ["", "-wal", "-shm"].map { try Data(contentsOf: URL(fileURLWithPath: sync.path + $0)) }
     }
     let before = try snapshot()
-    let peer = try UsageReader(library: root).match(phone)
-    XCTAssertTrue(peer.matchedName)
+    let peer = try XCTUnwrap(UsageReader(library: root).candidates(phone).first)
+    XCTAssertEqual(peer.nameMatch, .matches)
     XCTAssertTrue(try snapshot() == before)
   }
 
-  func testRefusesConflictingOrChangedPeerBeforeReadingActivity() throws {
-    let root = try fixture()
-    defer { try? FileManager.default.removeItem(at: root) }
-    try prepare(root)
-    let service = UsageReader(library: root)
-    let peer = try service.match(phone)
-    XCTAssertTrue(peer.matchedBuild && !peer.matchedName)
-    let wrong = PhoneHints(product: phone.product, build: "99B456", name: phone.name)
-    XCTAssertThrowsError(try service.match(wrong)) { XCTAssertEqual($0 as? UsageIssue, .mismatch) }
-    let sync = UsageFolder.sync.url(in: root).appendingPathComponent("sync.db")
-    try database(sync, "UPDATE DevicePeer SET device_identifier='phone-2';")
-    XCTAssertThrowsError(try service.collect(phone, peer: peer, ids: ["example.a"])) {
-      XCTAssertEqual($0 as? UsageIssue, .mismatch)
-    }
-
-    try database(sync, "INSERT INTO DevicePeer VALUES('other','link-2',0,'','99A123',2);")
-    XCTAssertThrowsError(try service.match(phone)) { XCTAssertEqual($0 as? UsageIssue, .ambiguous) }
+  // Gives a device a folder with activity from the last hour.
+  private func addActivity(_ root: URL, _ peer: String, synced: Date = Date()) throws {
+    let folder = UsageFolder.activity.url(in: root).appendingPathComponent(peer)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = folder.appendingPathComponent("123")
+    try segment().write(to: file)
+    try FileManager.default.setAttributes([.modificationDate: synced], ofItemAtPath: file.path)
   }
 
-  func testMultipleSyncedPhonesRequireExactlyOneConsistentMatch() throws {
+  func testOnlyDevicesThatCouldBeThisPhoneAreOffered() throws {
     let root = try fixture()
     defer { try? FileManager.default.removeItem(at: root) }
     try prepare(root)
     let service = UsageReader(library: root)
     let sync = UsageFolder.sync.url(in: root).appendingPathComponent("sync.db")
     let models = UsageFolder.models.url(in: root).appendingPathComponent("knowledgeC.db")
-    try database(sync, "INSERT INTO DevicePeer VALUES('phone-2','link-2',0,'Second','99A123',2);")
-    try database(models, "INSERT INTO ZSYNCPEER VALUES('link-2','iPhone99,2');")
-    let other = PhoneHints(product: "iPhone99,2", build: "99A123", name: "Second")
-    XCTAssertEqual(try service.match(phone).id, "phone-1")
-    XCTAssertEqual(try service.match(other).id, "phone-2")
-    try database(models, "UPDATE ZSYNCPEER SET ZMODEL='iPhone99,2' WHERE ZRAPPORTID='link-1';")
-    XCTAssertThrowsError(try service.match(other)) { XCTAssertEqual($0 as? UsageIssue, .ambiguous) }
-    try database(sync, "UPDATE DevicePeer SET name='First' WHERE device_identifier='phone-1';")
-    XCTAssertEqual(try service.match(other).id, "phone-2")
+    let only = try service.candidates(phone)
+    XCTAssertEqual(only.map(\.id), ["phone-1"])
+    XCTAssertEqual(only[0].model, .matches)
+    XCTAssertEqual(only[0].build, .matches)
+    XCTAssertEqual(only[0].nameMatch, .unknown)
+    // An iOS update or a rename may not have synced yet.
+    let updated = PhoneHints(product: phone.product, build: "99B456", name: "New name")
+    XCTAssertEqual(try service.candidates(updated).first?.build, .differs)
+    let other = PhoneHints(product: "iPhone99,2", build: phone.build, name: phone.name)
+    XCTAssertThrowsError(try service.candidates(other)) {
+      XCTAssertEqual($0 as? UsageIssue, .mismatch)
+    }
+
+    // Another model, a device with no link or model, a twin and one with nothing synced.
     try database(
       sync,
-      "UPDATE DevicePeer SET ids_device_identifier='LINK-2' WHERE device_identifier='phone-1';")
-    XCTAssertThrowsError(try service.match(other)) { XCTAssertEqual($0 as? UsageIssue, .ambiguous) }
+      """
+      INSERT INTO DevicePeer VALUES('tablet','link-t',0,'Tablet','99A123',2);
+      INSERT INTO DevicePeer VALUES('old',NULL,0,'Old phone',NULL,2);
+      INSERT INTO DevicePeer VALUES('older',NULL,0,NULL,NULL,2);
+      INSERT INTO DevicePeer VALUES('twin','link-2',0,'Test phone','99A123',2);
+      INSERT INTO DevicePeer VALUES('../bad','link-3',0,'Test phone','99A123',2);
+      """)
+    try database(
+      models,
+      "INSERT INTO ZSYNCPEER VALUES('link-t','iPad99,1'); INSERT INTO ZSYNCPEER VALUES('link-2','iPhone99,1');"
+    )
+    XCTAssertThrowsError(try service.candidates(phone)) {
+      XCTAssertEqual($0 as? UsageIssue, .waiting)
+    }
+    try addActivity(root, "phone-1")
+    try addActivity(root, "tablet")
+    XCTAssertEqual(try service.candidates(phone).map(\.id), ["phone-1"])
+    try addActivity(root, "old", synced: Date(timeIntervalSince1970: 1_700_000_000))
+    try addActivity(root, "twin")
+    let choices = try service.candidates(phone)
+    XCTAssertEqual(choices.map(\.id), ["twin", "phone-1", "old"], "Best match first.")
+    XCTAssertEqual(choices.last?.model, .unknown)
+    XCTAssertEqual(choices.last?.lastSynced, Date(timeIntervalSince1970: 1_700_000_000))
+    XCTAssertEqual(
+      try service.collect(phone, peer: choices[1], ids: ["example.a"]).summary.observedApps, 1)
+
+    try database(
+      sync, "UPDATE DevicePeer SET device_identifier='gone' WHERE device_identifier='twin';")
+    XCTAssertThrowsError(try service.collect(phone, peer: choices[0], ids: ["example.a"])) {
+      XCTAssertEqual($0 as? UsageIssue, .mismatch)
+    }
+  }
+
+  // From the real scanner and a pretend iPhone to usage shown next to each app.
+  @MainActor
+  func testChoosingAmongSeveralDevicesEndToEnd() async throws {
+    let root = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try database(
+      UsageFolder.sync.url(in: root).appendingPathComponent("sync.db"),
+      """
+      CREATE TABLE DevicePeer(device_identifier,ids_device_identifier,me,name,model,platform);
+      INSERT INTO DevicePeer VALUES('mine','link-1',0,'Test phone','26A1',2);
+      INSERT INTO DevicePeer VALUES('drawer',NULL,0,'Old phone',NULL,2);
+      """)
+    try database(
+      UsageFolder.models.url(in: root).appendingPathComponent("knowledgeC.db"),
+      """
+      CREATE TABLE ZSYNCPEER(ZRAPPORTID,ZMODEL);
+      INSERT INTO ZSYNCPEER VALUES('link-1','iPhone17,1');
+      """)
+    try addActivity(root, "mine")
+    try addActivity(root, "drawer", synced: Date(timeIntervalSince1970: 1_700_000_000))
+    let device = try FakePhone([.init("A", "example.a"), .init("B", "example.b")])
+    let helpers = device.helpers
+    let store = MemoryStore()
+    let model = AppModel(
+      readUSB: { try USBReader.scan($0, helpers: helpers) }, reader: UsageReader(library: root),
+      connectionStore: store)
+    model.scanUSB()
+    try await settle(model)
+    model.startUsage()
+    model.checkUsage()
+    try await settle(model)
+    guard case .choose(let peers) = model.usageStep else { return XCTFail("Expected a choice") }
+    XCTAssertEqual(peers.map(\.id), ["mine", "drawer"])
+    XCTAssertNil(model.activity, "Nothing is read before the owner chooses.")
+    model.confirmUsage()
+    XCTAssertNil(model.activity)
+    model.chooseUsage(peers[0])
+    XCTAssertEqual(model.usageStep, .confirm(peers[0]))
+    model.confirmUsage(remember: true)
+    try await settle(model)
+    XCTAssertNil(model.usageStep)
+    XCTAssertEqual(model.apps.first { $0.id == "example.a" }?.activeDays, 1)
+    XCTAssertNil(model.apps.first { $0.id == "example.b" }?.activeDays)
+    model.refresh()
+    model.scanUSB()
+    try await settle(model)
+    XCTAssertNil(model.usageStep, "A remembered device isn’t asked about again.")
+    XCTAssertEqual(model.apps.first { $0.id == "example.a" }?.activeDays, 1)
+  }
+
+  func testUnreadableModelListStillOffersDevices() throws {
+    let root = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try prepare(root)
+    try FileManager.default.removeItem(
+      at: UsageFolder.models.url(in: root).appendingPathComponent("knowledgeC.db"))
+    XCTAssertEqual(try UsageReader(library: root).candidates(phone).first?.model, .unknown)
+  }
+
+  func testOneDamagedFileDoesNotHideTheRest() throws {
+    let root = try fixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try prepare(root)
+    let service = UsageReader(library: root)
+    let peer = try service.candidates(phone)[0]
+    try addActivity(root, "phone-1")
+    let folder = UsageFolder.activity.url(in: root).appendingPathComponent("phone-1")
+    try Data(repeating: 7, count: 64).write(to: folder.appendingPathComponent("124"))
+    let result = try service.collect(phone, peer: peer, ids: ["example.a"])
+    XCTAssertEqual(result.summary.observedApps, 1)
+    XCTAssertEqual(result.summary.skippedRecords, 1)
+    try FileManager.default.removeItem(at: folder.appendingPathComponent("123"))
+    XCTAssertThrowsError(try service.collect(phone, peer: peer, ids: ["example.a"])) {
+      XCTAssertEqual($0 as? UsageIssue, .unsupported)
+    }
+  }
+
+  func testEveryProblemHasItsOwnCode() {
+    let issues: [UsageIssue] = [
+      .savedConnection, .permission(.sync), .missingActivityFolder, .unavailable, .waiting,
+      .ambiguous, .mismatch, .changing, .unsupported, .noMatches,
+    ]
+    XCTAssertEqual(Set(issues.map(\.code)).count, issues.count)
+    XCTAssertTrue(issues.allSatisfy { $0.message.hasSuffix("(ST-\($0.code))") })
   }
 
   func testMissingActivityDirectoryIsNotAPermissionRequest() throws {
@@ -203,7 +313,7 @@ final class UsageSetupTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: root) }
     try prepare(root)
     let service = UsageReader(library: root)
-    let peer = try service.match(phone)
+    let peer = try service.candidates(phone)[0]
     let folder = UsageFolder.activity.url(in: root)
     XCTAssertThrowsError(try service.collect(phone, peer: peer, ids: ["example.a"])) {
       XCTAssertEqual($0 as? UsageIssue, .waiting)
@@ -221,24 +331,23 @@ final class UsageSetupTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: root) }
     try prepare(root)
     let service = UsageReader(library: root)
-    let peer = try service.match(phone)
+    let peer = try service.candidates(phone)[0]
     let saved = UsageConnection(
       key: Data(repeating: 1, count: 32),
       tag: Data(repeating: 2, count: 32), peer: peer)
     let sync = UsageFolder.sync.url(in: root).appendingPathComponent("sync.db")
     for (id, link) in [("PHONE-1", "link-2"), ("phone-2", "LINK-1")] {
       try database(sync, "INSERT INTO DevicePeer VALUES('\(id)','\(link)',0,'','99A123',2);")
-      XCTAssertThrowsError(try service.match(phone, saved: saved)) {
+      XCTAssertThrowsError(try service.candidates(phone, saved: saved)) {
         XCTAssertEqual($0 as? UsageIssue, .ambiguous)
       }
       try database(sync, "DELETE FROM DevicePeer WHERE device_identifier='\(id)';")
     }
+    // The owner confirmed this device, so an iOS update that hasn't synced doesn't matter.
     try database(sync, "UPDATE DevicePeer SET model='99B456';")
-    XCTAssertThrowsError(try service.collect(phone, peer: peer, ids: ["example.a"], saved: saved)) {
-      XCTAssertEqual($0 as? UsageIssue, .mismatch)
-    }
+    XCTAssertEqual(try service.candidates(phone, saved: saved).map(\.id), ["phone-1"])
     try database(sync, "UPDATE DevicePeer SET model='99A123', ids_device_identifier='link-2';")
-    XCTAssertThrowsError(try service.match(phone, saved: saved)) {
+    XCTAssertThrowsError(try service.candidates(phone, saved: saved)) {
       XCTAssertEqual($0 as? UsageIssue, .mismatch)
     }
   }
@@ -295,7 +404,8 @@ final class UsageSetupTests: XCTestCase {
     let models = UsageFolder.models.url(in: root).appendingPathComponent("knowledgeC.db")
     try database(sync, "INSERT INTO DevicePeer VALUES('other','other-link',0,'','99A123',2);")
     try database(models, "INSERT INTO ZSYNCPEER VALUES('other-link','iPhone99,1');")
-    XCTAssertThrowsError(try service.match(phone)) { XCTAssertEqual($0 as? UsageIssue, .ambiguous) }
+    try addActivity(root, "other")
+    XCTAssertEqual(try service.candidates(phone).count, 2)
     let same = AppModel(
       readUSB: { request in
         guard request.dropFirst().prefix(32) == saved.key else { throw ScanError.phoneMismatch }
@@ -387,7 +497,7 @@ final class UsageSetupTests: XCTestCase {
     let keeps = TestKeepStore()
     store.value = UsageConnection(
       key: Data(repeating: 11, count: 32), tag: try XCTUnwrap(scan.usbTag),
-      peer: UsagePeer(id: "sample", link: "sample-link", matchedName: false, matchedBuild: true))
+      peer: UsagePeer(id: "sample", link: "sample-link", model: .matches))
     let model = AppModel(
       readUSB: { _ in scan }, reader: Denied(), connectionStore: store, keepStore: keeps)
     model.scanUSB()
@@ -410,7 +520,7 @@ final class UsageSetupTests: XCTestCase {
   func testUnavailableSavedConnectionLeavesStorageAndDoesNotPrompt() async throws {
     let scan = try fakeUSB()
     let store = MemoryStore()
-    let peer = UsagePeer(id: "sample", link: "sample-link", matchedName: false, matchedBuild: true)
+    let peer = UsagePeer(id: "sample", link: "sample-link", model: .matches)
     store.value = UsageConnection(
       key: Data(repeating: 5, count: 32), tag: try XCTUnwrap(scan.usbTag), peer: peer)
     store.locked = true

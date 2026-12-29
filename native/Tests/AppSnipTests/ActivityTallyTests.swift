@@ -73,7 +73,7 @@ final class ActivityTallyTests: XCTestCase {
     for (offset, change) in [
       (0, Array("BAD!".utf8)), (4, bytes(UInt32.max)), (32, [good[32] ^ 1]), (45, [good[45] ^ 1]),
       (trailer, bytes(UInt32.max)), (trailer, bytes(UInt32(8))), (trailer + 4, bytes(UInt32(99))),
-      (trailer + 8, bytes(Double.nan.bitPattern)), (trailer + 8, bytes((101 * day).bitPattern)),
+      (trailer + 8, bytes(Double.nan.bitPattern)),
     ] {
       var bad = good
       bad.replaceSubrange(offset..<offset + change.count, with: change)
@@ -84,6 +84,12 @@ final class ActivityTallyTests: XCTestCase {
     for size in 0..<good.count {
       XCTAssertThrowsError(try result(["example.Game"], Array(good.prefix(size))), "\(size)")
     }
+  }
+
+  func testSomethingSyncedDuringTheCheckIsNotAnError() throws {
+    var newer = file([(1, event("example.Game", day: 99))])
+    newer.replaceSubrange((newer.count - 8)..<newer.count, with: bytes((101 * day).bitPattern))
+    XCTAssertEqual(try result(["example.Game"], newer).summary.observedApps, 1)
   }
 
   func testInvalidEventsAreSkipped() throws {

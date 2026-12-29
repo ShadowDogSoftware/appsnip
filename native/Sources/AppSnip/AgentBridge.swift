@@ -4,7 +4,8 @@ import Foundation
 // or delete. Demo data is made up, so only a real iPhone's list needs the owner's permission.
 @MainActor
 final class AgentBridge {
-  // Random per helper process, so permission given to one agent can't be used by another.
+  // Permission covers everything started from one app. An agent without one is identified by
+  // a random number that only its own helper knows.
   struct Client: Equatable, Identifiable {
     let id: String
     let name: String
@@ -13,6 +14,7 @@ final class AgentBridge {
   private struct Request: Decodable {
     let session: String
     let client: String?
+    let pid: Int32?
     let references: [String]?
   }
 
@@ -68,18 +70,24 @@ final class AgentBridge {
         "unavailable", "Ask the user to scan their iPhone and turn on Agent Access in AppSnip.")
     }
     if model.source == .usb {
-      let name = String(
-        (request.client ?? "").filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "-" }
-          .prefix(40)
-      )
-      .trimmingCharacters(in: .whitespaces)
-      let client = Client(id: request.session, name: name.isEmpty ? "An agent" : name)
+      let host = request.pid.flatMap(model.findAgentHost)
+      let allowed = (host?.name ?? request.client ?? "").filter {
+        $0.isLetter || $0.isNumber || " -.".contains($0)
+      }
+      let name = String(allowed.prefix(40)).trimmingCharacters(in: .whitespaces)
+      let client = Client(id: host?.id ?? request.session, name: name.isEmpty ? "An agent" : name)
       switch model.agentPermission(for: client) {
       case .allowed: break
-      case .denied: return refuse("denied", "The user didn’t allow access. Don’t ask again.")
+      case .denied:
+        return refuse(
+          "denied",
+          "The user didn’t allow access. Don’t ask again unless they turn Agent Access off and on in AppSnip."
+        )
       case .waiting:
         return refuse(
-          "permission_needed", "Ask the user to choose Allow in AppSnip, then try again.")
+          "permission_needed",
+          "AppSnip is asking the user for permission. Ask them to choose Allow there, then try again."
+        )
       }
     }
     model.expireDraftIfNeeded()

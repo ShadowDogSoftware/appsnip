@@ -316,9 +316,12 @@ final class EndToEndTests: XCTestCase {
     model.setAgentEnabled(true)
     defer { model.setAgentEnabled(false) }
     let agent = try AgentProcess(name: "Helper")
-    _ = try await agent.call("list_apps")
+    async let list = agent.call("list_apps")
+    for _ in 0..<500 where model.agentRequest == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
     model.answerAgent(try XCTUnwrap(model.agentRequest), allow: true)
-    let apps = try await agent.call("list_apps").apps
+    let apps = try await list.apps
     let picks = apps.filter { ["Star Map", "Photo Lab"].contains($0["name"] as? String) }
     let reply = try await agent.call(
       "suggest_apps", references: picks.compactMap { $0["reference"] as? String })

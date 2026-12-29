@@ -79,7 +79,7 @@ struct RootView: View {
       Button("Don’t Allow", role: .cancel) { model.answerAgent(client, allow: false) }
     } message: { _ in
       Text(
-        "It will see the names, sizes, warnings and any usage of apps you could delete. If it uses an online AI service, that service may see them too. It can suggest apps, but only you can delete them."
+        "Agents running in it will see the names, sizes, warnings and any usage of apps you could delete. An online AI service may see them too. Agents can suggest apps, but only you can delete them."
       )
     }
     .alert(

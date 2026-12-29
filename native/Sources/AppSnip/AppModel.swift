@@ -58,6 +58,7 @@ final class AppModel: ObservableObject {
 
   enum UsageStep: Equatable {
     case setup, checking
+    case choose([UsagePeer])
     case confirm(UsagePeer)
     case reading
     case issue(UsageIssue)
@@ -113,6 +114,7 @@ final class AppModel: ObservableObject {
   @Published private(set) var agentRequest: AgentBridge.Client?
   @Published private(set) var allowedAgents = [AgentBridge.Client]()
   private var deniedAgents = Set<String>()
+  let findAgentHost: (pid_t) -> AgentHost?
   private let readUSB: @Sendable (Data) throws -> Inventory
   private var usbKey = SymmetricKey(size: .bits256)
   private let reader: any UsageReading
@@ -144,8 +146,10 @@ final class AppModel: ObservableObject {
     authorizeRemoval: @escaping @MainActor (String) async -> OwnerCheck = {
       await OwnerCheck.evaluate(reason: $0)
     },
-    removeApp: @escaping @Sendable (Data) -> RemovalResult = { AppRemover.remove($0) }
+    removeApp: @escaping @Sendable (Data) -> RemovalResult = { AppRemover.remove($0) },
+    findAgentHost: @escaping (pid_t) -> AgentHost? = AgentHost.find
   ) {
+    self.findAgentHost = findAgentHost
     self.removalStore = removalStore
     self.authorizeRemoval = authorizeRemoval
     self.removeApp = removeApp
@@ -515,9 +519,7 @@ final class AppModel: ObservableObject {
       guard !Task.isCancelled else { return }
       let work = Task.detached(priority: .userInitiated) {
         try Task.checkCancellation()
-        let peer = try service.match(phone, saved: saved)
-        if let saved, !saved.matches(id: peer.id, link: peer.link) { throw UsageIssue.mismatch }
-        return peer
+        return try service.candidates(phone, saved: saved)
       }
       let result = await withTaskCancellationHandler {
         await work.result
@@ -526,16 +528,25 @@ final class AppModel: ObservableObject {
       }
       guard !Task.isCancelled else { return }
       switch result {
-      case .success(let peer):
-        if reconnectingUsage {
+      case .success(let peers):
+        if let saved {
+          guard let peer = peers.first, saved.matches(id: peer.id, link: peer.link) else {
+            usageFailed(.mismatch)
+            return
+          }
           readUsage(peer, scan: scan, phone: phone, remember: false, saved: saved)
         } else {
-          usageStep = .confirm(peer)
+          usageStep = peers.count == 1 ? .confirm(peers[0]) : .choose(peers)
         }
       case .failure(let issue):
         usageFailed(issue as? UsageIssue ?? .unsupported)
       }
     }
+  }
+
+  func chooseUsage(_ peer: UsagePeer) {
+    guard case .choose(let peers) = usageStep, peers.contains(peer) else { return }
+    usageStep = .confirm(peer)
   }
 
   func confirmUsage(remember: Bool = false) {
@@ -1095,7 +1106,11 @@ final class AppModel: ObservableObject {
   func agentPermission(for client: AgentBridge.Client) -> AgentPermission {
     if allowedAgents.contains(where: { $0.id == client.id }) { return .allowed }
     if deniedAgents.contains(client.id) { return .denied }
-    if agentRequest == nil { agentRequest = client }
+    if agentRequest == nil {
+      agentRequest = client
+      // The question may be behind the agent's window.
+      NSApp?.requestUserAttention(.informationalRequest)
+    }
     return .waiting
   }
 

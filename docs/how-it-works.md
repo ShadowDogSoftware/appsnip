@@ -43,7 +43,7 @@ If AppSnip stops early, the remaining apps stay in your list, but deleting them 
 
 ## Usage insights
 
-Usage insights are optional. If your iPhone shares Screen Time across devices, your Mac may already hold a synced copy. After you confirm which iPhone it belongs to, AppSnip [counts the days](../native/Sources/AppSnip/ActivityTally.swift) each app was opened in the last 30 days. macOS may ask you to allow access to one folder. AppSnip never needs Full Disk Access.
+Usage insights are optional. If your iPhone shares Screen Time across devices, your Mac may already hold a synced copy. You confirm which synced device is your iPhone, choosing from a list if more than one could be it. AppSnip then [counts the days](../native/Sources/AppSnip/ActivityTally.swift) each app was opened in the last 30 days. macOS may ask you to allow access to one folder. AppSnip never needs Full Disk Access.
 
 An app with no recorded activity may still have been used. The sync can be incomplete.
 
@@ -73,7 +73,7 @@ These tests can't show how a particular iPhone or iOS version behaves. That stil
 - **Management isn't always visible.** iOS doesn't tell AppSnip about every managed app.
 - **No Mac App Store version.** Store apps must run in Apple's App Sandbox, which blocks the service used to reach a wired iPhone.
 
-## Connection errors
+## Error codes
 
 An error doesn't mean your iPhone stopped trusting your Mac. Don't reset trust unless Finder asks you to.
 
@@ -88,14 +88,29 @@ An error doesn't mean your iPhone stopped trusting your Mac. Don't reset trust u
 | USB-22 | The final check failed, so the scan was discarded |
 | USB-23 | The Mac couldn't read its pairing record. Check Finder for a Trust prompt |
 
+Usage insights have their own codes. Storage and deletion work without them.
+
+| Code | Meaning |
+|---|---|
+| ST-1 | The remembered iPhone couldn't be read from the Keychain. Set it up again |
+| ST-2 | macOS needs you to allow a folder |
+| ST-3 | This Mac has no folder for synced activity. Check Screen Time sharing |
+| ST-4 | The scan is out of date. Scan the iPhone again |
+| ST-5 | No activity from this iPhone has synced yet |
+| ST-6 | Screen Time lists the same device twice. Try again after it syncs |
+| ST-7 | None of the synced devices could be this iPhone |
+| ST-8 | The data kept changing. Try again in a moment |
+| ST-9 | The activity format wasn't recognized |
+| ST-10 | The chosen device has no activity for the apps in this scan |
+
 ## Connect an AI agent
 
 An AI agent can look at your apps and suggest what to delete. This is off by default and works with any agent that supports [MCP](https://modelcontextprotocol.io).
 
 1. Scan your iPhone or start the demo, then open **Agent Access** and turn on **Allow agents to connect**.
-2. Choose **Copy settings** and add them to your agent's MCP settings.
+2. Pick your agent, choose **Copy settings**, add them to its MCP settings and restart it. For Codex, that's `~/.codex/config.toml`.
 3. Ask your agent something like "Which iPhone apps could I delete to free up space?"
-4. When AppSnip asks, choose **Allow**, then tell the agent to try again.
+4. When AppSnip asks, choose **Allow**. The agent waits for your answer.
 5. Check its suggestions in AppSnip and add the ones you agree with to **Storage Review**.
 
 | Tool | What it does |
@@ -108,4 +123,6 @@ An AI agent can look at your apps and suggest what to delete. This is off by def
 
 **What it can't do:** approve or delete. There's no tool for that, and every deletion still needs your confirmation and Mac authentication.
 
-You allow one running agent at a time. Permission ends when you turn access off, scan again, disconnect or quit. The name in the prompt comes from the agent itself, so choose **Allow** only if you just asked your agent for something.
+You allow one app at a time, such as Claude, Codex or your terminal, and that covers every agent running in it. Permission ends when you turn access off, scan again, disconnect, or quit AppSnip or that app. Choose **Allow** only if you just asked an agent for something.
+
+**If the agent says access is unavailable**, make sure it's set up as an MCP server. Some agents block the helper when they run it as a shell command.

@@ -147,16 +147,30 @@ struct PrivacyView: View {
 struct AgentView: View {
   @ObservedObject var model: AppModel
 
+  private enum Format: String, CaseIterable {
+    case json = "Claude, Cursor and most others"
+    case codex = "Codex"
+  }
+  @State private var format = Format.json
+
   private var settings: String {
-    """
-    {
-      "mcpServers": {
-        "appsnip": {
-          "command": "\(model.agentPath)"
+    switch format {
+    case .json:
+      """
+      {
+        "mcpServers": {
+          "appsnip": {
+            "command": "\(model.agentPath)"
+          }
         }
       }
+      """
+    case .codex:
+      """
+      [mcp_servers.appsnip]
+      command = "\(model.agentPath)"
+      """
     }
-    """
   }
 
   var body: some View {
@@ -173,7 +187,7 @@ struct AgentView: View {
         Text(
           model.source == .demo
             ? "In the demo, agents see only made-up apps."
-            : "AppSnip asks you before each agent sees your apps. Access ends when you turn this off, scan again, disconnect or quit."
+            : "AppSnip asks once for each app you use agents in. Access ends when you turn this off, scan again, disconnect or quit."
         )
         .foregroundStyle(.secondary)
         Divider()
@@ -190,8 +204,17 @@ struct AgentView: View {
       }
       Card {
         Text("Connect your agent").font(.title3.bold())
-        Text("Add this to your agent’s MCP settings, then ask it which apps you could delete.")
-          .foregroundStyle(.secondary)
+        Picker("Agent", selection: $format) {
+          ForEach(Format.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        .fixedSize()
+        Text(
+          format == .codex
+            ? "Add this to ~/.codex/config.toml and restart Codex. Then ask it which apps you could delete."
+            : "Add this to your agent’s MCP settings and restart it. Then ask it which apps you could delete."
+        )
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
         Text(settings)
           .font(.system(.callout, design: .monospaced))
           .textSelection(.enabled)
